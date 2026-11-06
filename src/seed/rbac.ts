@@ -12,11 +12,11 @@ export const ROLES: Record<string, { description: string; perms: string[] }> = {
          perms: ['plan.view', 'plan.manage', 'bom.view', 'item.view', 'inventory.view', 'partner.view', 'po.view', 'production.view', 'production.create'] },
   MD: { description: 'Master-data steward / managing director',
         perms: ['org.create', 'org.edit', 'unit.create', 'item.create', 'item.edit', 'item.submit', 'item.view',
-                'partner.create', 'partner.submit', 'partner.view', 'partner.edit', 'mtype.manage', 'catalog.manage', 'article.edit', 'bom.view', 'plan.view', 'bom.create', 'barcode.view', 'barcode.issue', 'barcode.print', 'barcode.layout', 'barcode.series', 'inventory.view', 'po.view', 'hr.salary.propose', 'hr.salary.approve', 'escalation.raise', 'escalation.senior', 'escalation.view'] },
+                'partner.create', 'partner.submit', 'partner.view', 'partner.edit', 'mtype.manage', 'catalog.manage', 'article.edit', 'vendor.inbox', 'bom.view', 'plan.view', 'bom.create', 'barcode.view', 'barcode.issue', 'barcode.print', 'barcode.layout', 'barcode.series', 'inventory.view', 'po.view', 'hr.salary.propose', 'hr.salary.approve', 'escalation.raise', 'escalation.senior', 'escalation.view'] },
   ENG: { description: 'Engineer / technical approver',
          perms: ['item.create', 'item.edit', 'item.submit', 'item.approve', 'item.deactivate', 'item.view', 'catalog.manage', 'article.edit', 'inventory.view', 'partner.view', 'bom.view', 'plan.view', 'bom.approve'] },
   BUY: { description: 'Buyer',
-         perms: ['bom.view', 'plan.view', 'po.create', 'po.edit', 'po.submit', 'po.amend', 'po.view', 'partner.create', 'partner.submit',
+         perms: ['bom.view', 'plan.view', 'po.create', 'po.edit', 'po.submit', 'po.amend', 'po.view', 'partner.create', 'partner.submit', 'vendor.inbox',
                  'partner.view', 'partner.edit', 'rate.propose', 'item.view', 'inventory.view', 'receipt.view'] },
   COM: { description: 'Commercial approver',
          perms: ['po.approve~', 'po.release~', 'po.cancel~', 'po.view', 'partner.trade.approve', 'partner.view', 'partner.suspend',
@@ -31,7 +31,7 @@ export const ROLES: Record<string, { description: string; perms: string[] }> = {
   QCI: { description: 'Quality inspector',
          perms: ['qc.inspect', 'qc.submit', 'qc.view', 'receipt.view', 'inventory.view', 'item.view'] },
   QCM: { description: 'Quality manager',
-         perms: ['qc.inspect', 'qc.submit', 'qc.release', 'qc.reject', 'qc.view', 'receipt.view', 'inventory.view', 'item.view'] },
+         perms: ['qc.inspect', 'qc.submit', 'qc.release', 'qc.reject', 'qc.view', 'receipt.view', 'inventory.view', 'item.view', 'vendor.inbox'] },
   PPC: { description: 'Production planner',
          perms: ['reservation.allocate', 'inventory.view', 'item.view', 'po.view'] },
   FC: { description: 'Finance controller',
@@ -46,23 +46,24 @@ export const ROLES: Record<string, { description: string; perms: string[] }> = {
   HRE: { description: 'HR executive (no salary access)',
          perms: ['hr.employee.view', 'hr.employee.create', 'hr.employee.edit', 'hr.attendance.view', 'hr.attendance.mark', 'hr.leave.view'] },
   OWN: { description: 'Business owner (sees everything, can override approvals)',
-         perms: ['ai.manage', 'bom.view', 'plan.view', 'production.view', 'barcode.view', 'catalog.manage', 'article.edit', 'combo.make', 'partner.create', 'partner.edit', 'partner.submit', 'mtype.manage', 'unit.create', 'item.create', 'item.edit', 'item.submit', 'rate.propose', 'owner.view', 'owner.override', 'escalation.raise', 'escalation.senior', 'escalation.view', 'audit.view', 'user.view',
+         perms: ['ai.manage', 'bom.view', 'plan.view', 'production.view', 'barcode.view', 'catalog.manage', 'article.edit', 'combo.make', 'partner.create', 'partner.edit', 'partner.submit', 'mtype.manage', 'unit.create', 'item.create', 'item.edit', 'item.submit', 'rate.propose', 'vendor.inbox', 'owner.view', 'owner.override', 'escalation.raise', 'escalation.senior', 'escalation.view', 'audit.view', 'user.view',
                  'inventory.view', 'po.view', 'item.view', 'partner.view', 'receipt.view', 'qc.view',
                  'hr.employee.view', 'hr.attendance.view', 'hr.leave.view', 'hr.payroll.view', 'hr.salary.view'] },
+  VEN: { description: 'Vendor user: own company\'s orders, prices, parcels and messages only', perms: ['vendor.portal'] },
   SUP: { description: 'Line supervisor (own team)',
          perms: ['hr.employee.view', 'hr.attendance.view', 'hr.attendance.mark', 'hr.leave.view', 'hr.leave.approve'] },
 };
 
 /** Everyone who works in the business can raise an urgent-approval escalation and follow the ones they raised. */
 for (const [k, def] of Object.entries(ROLES)) {
-  if (k === 'ADM' || k === 'AUD') continue;
+  if (k === 'ADM' || k === 'AUD' || k === 'VEN') continue; // vendors see only the vendor app
   for (const p of ['escalation.raise', 'escalation.view', 'ai.use']) if (!def.perms.includes(p)) def.perms.push(p);
 }
 
 /** Display name for a permission key's area, used by the admin console. */
 export const AREAS: Record<string, string> = {
   user: 'Users', access: 'Access', role: 'Roles', site: 'Sites', audit: 'Audit', org: 'Organisation', unit: 'Units', item: 'Items',
-  partner: 'Vendors & clients', mtype: 'Material types', catalog: 'Brands, categories & colours', article: 'Finished goods', combo: 'Combo packs', rate: 'Vendor rates', po: 'Purchase orders', receipt: 'Receiving', qc: 'Quality', putaway: 'Putaway',
+  partner: 'Vendors & clients', mtype: 'Material types', catalog: 'Brands, categories & colours', article: 'Finished goods', vendor: 'Vendor app', combo: 'Combo packs', rate: 'Vendor rates', po: 'Purchase orders', receipt: 'Receiving', qc: 'Quality', putaway: 'Putaway',
   owner: 'Owner', plan: 'Production planning', production: 'Production', bom: 'Products & BOM', barcode: 'Barcodes & labels', ai: 'AI models & assistant', escalation: 'Escalations', reservation: 'Reservations', adjustment: 'Adjustments', location: 'Locations', inventory: 'Inventory', hr: 'HR & payroll',
 };
 

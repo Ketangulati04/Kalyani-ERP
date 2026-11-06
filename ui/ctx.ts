@@ -11,7 +11,7 @@ export const DEMO_PASSWORD = 'Demo-Passw0rd!';
 export type View =
   | 'overview' | 'po' | 'receiving' | 'quality' | 'stock'
   | 'employees' | 'attendance' | 'leave' | 'payroll'
-  | 'users' | 'roles' | 'audit' | 'signins' | 'account' | 'owner' | 'escalations' | 'reports' | 'barcodes' | 'materials' | 'mtypes' | 'vendors' | 'rates' | 'finished' | 'brands' | 'categories' | 'colours' | 'aimodels' | 'products' | 'planning' | 'work';
+  | 'users' | 'roles' | 'audit' | 'signins' | 'account' | 'owner' | 'escalations' | 'reports' | 'barcodes' | 'materials' | 'mtypes' | 'vendors' | 'rates' | 'vorders' | 'vmaterials' | 'vcourier' | 'vchat' | 'vinbox' | 'finished' | 'brands' | 'categories' | 'colours' | 'aimodels' | 'products' | 'planning' | 'work';
 
 export const K = { world: null as unknown as World, pool: null as unknown as LitePool };
 export const R = { render: async () => {}, scheduleRender: () => {} };
@@ -79,10 +79,12 @@ export const PEOPLE: Record<string, { name: string; role: string }> = {
   sup: { name: 'Ganesh Patil', role: 'Line supervisor' },
   emp: { name: 'Sunita Kamble', role: 'Machine operator (no system role)' },
   pln: { name: 'Sanjay Kulkarni', role: 'Production planner' },
+  sunrise: { name: 'S. Gowda', role: 'Vendor app · Sunrise Textiles' },
+  shakti: { name: 'R. Senthil', role: 'Vendor app · Shakti Dyeing (job work)' },
   own: { name: 'Business owner', role: 'Owner · sees everything, can override approvals' },
   admin: { name: 'System admin', role: 'Administrator (no business approvals)' },
 };
-export const ORDER = ['own', 'admin', 'hrm', 'hre', 'sup', 'emp', 'buy', 'com', 'sto', 'qci', 'qcm', 'inv', 'md', 'eng', 'pln', 'fc', 'aud'];
+export const ORDER = ['own', 'admin', 'sunrise', 'shakti', 'hrm', 'hre', 'sup', 'emp', 'buy', 'com', 'sto', 'qci', 'qcm', 'inv', 'md', 'eng', 'pln', 'fc', 'aud'];
 
 /** The demo clock: real time plus any hours the owner has fast-forwarded. */
 export const demoNow = () => new Date(Date.now() + S.skewHours * 3600000);

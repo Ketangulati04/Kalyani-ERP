@@ -17,6 +17,7 @@ import * as catalog from './domain/catalog.js';
 import * as combo from './domain/combo.js';
 import * as levels from './domain/stock-levels.js';
 import * as rates from './domain/rates.js';
+import * as vp from './domain/vendor-portal.js';
 import * as plan from './domain/planning.js';
 import * as prod from './domain/production.js';
 import { startDailyPlan } from './jobs/daily-plan.js';
@@ -230,6 +231,23 @@ export async function buildServer(pool: Pool): Promise<FastifyInstance> {
   cmd('/api/rates', 'rate.propose', z.object({ partnerId: id, itemId: id, rate: pos, effectiveFrom: date, effectiveTo: date.nullish(), minQty: pos.optional(), kind: z.enum(['purchase', 'job']).optional(), process: z.string().optional(), quoteRef: z.string().optional(), note: z.string().optional() }), (c, b) => masters.proposeRate(c, b), true);
   app.get('/api/rates', read((db, a, r) => { const q = r.query as Record<string, string | undefined>; return rates.listRates(db, a.id, { kind: q.kind === 'job' || q.kind === 'purchase' ? q.kind : undefined, partnerId: q.vendor, itemId: q.item, status: q.status, on: q.on, q: q.q }); }));
   cmd('/api/rates/:id/quotation', 'rate.quote', z.object({ fileName: z.string(), mime: z.string(), dataBase64: z.string().max(4_300_000) }), (c, b, p) => rates.attachQuote(c, { rateId: p.id, ...b }));
+  // ── vendor app (a vendor's own data only) and the company's vendor inbox ──
+  const img = z.object({ mime: z.string(), dataBase64: z.string().max(4_300_000) });
+  const dates = z.array(z.object({ lineId: id, date })).optional();
+  app.get('/api/vendor/orders', read((db, a) => vp.vendorOrders(db, a.id)));
+  cmd('/api/vendor/orders/:id/accept', 'po.vendor_accept', z.object({ dates, note: z.string().optional() }), (c, b, p) => vp.acceptPO(c, { poId: p.id, ...b }));
+  cmd('/api/vendor/orders/:id/update', 'po.vendor_update', z.object({ dates, note: z.string().optional(), dispatched: z.boolean().optional() }), (c, b, p) => vp.postOrderUpdate(c, { poId: p.id, ...b }));
+  app.get('/api/vendor/materials', read((db, a) => vp.vendorMaterials(db, a.id)));
+  cmd('/api/vendor/price-requests', 'rate.vendor_request', z.object({ itemId: id, kind: z.enum(['purchase', 'job']).optional(), process: z.string().optional(), rate: z.string(), effectiveFrom: date, reason: z.string(), quote: img.extend({ fileName: z.string() }).optional() }), (c, b) => vp.requestPrice(c, b));
+  app.get('/api/vendor/parcels', read((db, a, r) => vp.listParcels(db, a.id, (r.query as { vendor?: string }).vendor)));
+  cmd('/api/vendor/parcels', 'parcel.sent', z.object({ purpose: z.string(), courier: z.string(), trackingNo: z.string().optional(), sentOn: date, description: z.string(), poId: id.nullish(), itemId: id.nullish(), colour: z.string().optional(), photo: img.optional() }), (c, b) => vp.sendParcel(c, b), true);
+  cmd('/api/parcels/:id/received', 'parcel.received', none, (c, _b, p) => vp.receiveParcel(c, { parcelId: p.id }));
+  cmd('/api/parcels/:id/decide', 'parcel.decide', z.object({ decision: z.enum(['approved', 'rejected', 'resubmit']), comment: z.string().optional() }), (c, b, p) => vp.decideParcel(c, { parcelId: p.id, ...b }));
+  app.get('/api/vendor/messages', read((db, a, r) => vp.thread(db, a.id, (r.query as { vendor?: string }).vendor)));
+  cmd('/api/vendor/messages', 'vendor.message', z.object({ partnerId: id.optional(), body: z.string().max(2000).optional(), image: img.optional() }), (c, b) => vp.postMessage(c, b));
+  app.get('/api/vendor-inbox', read((db, a) => vp.inbox(db, a.id)));
+  cmd('/api/vendor-inbox/seen', 'vendor.updates_seen', none, (c) => vp.markUpdatesSeen(c));
+  cmd('/api/vendors/:id/app-user', 'vendor.user', z.object({ username: z.string(), displayName: z.string(), password: z.string() }), (c, b, p) => vp.addVendorUser(c, { partnerId: p.id, ...b }), true);
   app.get('/api/quotations/:id', read((db, a, r) => rates.getQuote(db, a.id, (r.params as { id: string }).id)));
   cmd('/api/rates/:id/approve', 'rate.approve', none, (c, _b, p) => masters.approveRate(c, { rateId: p.id }));
 
