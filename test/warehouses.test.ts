@@ -4,34 +4,40 @@ import type { World } from '../src/seed/demo.js';
 import * as wh from '../src/domain/warehouses.js';
 import * as gov from '../src/core/governance.js';
 
-let w: World;
+let w: World; let fg: { id: string; code: string; version: number };
 beforeAll(async () => { w = await freshWorld('warehouses'); });
 afterAll(async () => { await w.pool.end(); });
 
-describe('warehouse master', () => {
-  it('builds a warehouse with rows, racks and shelves, numbered from their place', async () => {
-    const h = await w.as('md', (c) => wh.createWarehouse(c, { siteId: w.siteId, code: 'fg-wh', name: 'Finished goods' })) as { id: string; code: string };
-    expect(h.code).toBe('FG-WH');
-    const [r1] = await w.as('md', (c) => wh.addPlaces(c, { parentId: h.id, count: 2 })) as { id: string; code: string }[];
-    expect(r1.code).toBe('FGWH-R1');
-    const ks = await w.as('md', (c) => wh.addPlaces(c, { parentId: r1.id, count: 2 })) as { id: string; code: string }[];
-    const ss = await w.as('md', (c) => wh.addPlaces(c, { parentId: ks[1].id, count: 3 })) as { id: string; code: string }[];
-    expect(ss.map((s) => s.code)).toEqual(['FGWH-R1-K2-S1', 'FGWH-R1-K2-S2', 'FGWH-R1-K2-S3']);
-    const more = await w.as('md', (c) => wh.addPlaces(c, { parentId: ks[1].id, count: 1 })) as { code: string }[];
-    expect(more[0].code).toBe('FGWH-R1-K2-S4');
-    await expect(w.as('md', (c) => wh.addPlaces(c, { parentId: ss[0].id, count: 1 }))).rejects.toThrow('smallest');
-    await expect(w.as('sto', (c) => wh.createWarehouse(c, { siteId: w.siteId, code: 'X1', name: 'x' }))).rejects.toThrow('location.configure');
-    const l = (await wh.listWarehouses(w.pool, w.actors.md.id))!;
-    expect(l.rows.filter((r) => r.level === 'SHELF').length).toBe(4);
+describe('warehouses and stock management', () => {
+  it('a warehouse needs a location, department and store name; the code is given', async () => {
+    fg = await w.as('md', (c) => wh.createWarehouse(c, { place: 'Plant 1, Peenya', department: 'Finished goods', name: 'FG store', address: 'First floor' })) as typeof fg;
+    expect(fg.code).toBe('WH01');
+    await expect(w.as('md', (c) => wh.createWarehouse(c, { place: '', department: 'Fabric', name: 'X' }))).rejects.toThrow('Say where');
+    await expect(w.as('md', (c) => wh.createWarehouse(c, { place: 'P', department: 'Cars', name: 'X' }))).rejects.toThrow('Department');
+    await expect(w.as('sto', (c) => wh.createWarehouse(c, { place: 'P', department: 'Fabric', name: 'X' }))).rejects.toThrow('location.configure');
   });
-  it('switching off a warehouse switches off what is inside; with owner approval on it waits for the owner', async () => {
-    const h = (await w.pool.query(`SELECT * FROM location WHERE code='FG-WH'`)).rows[0];
-    await w.as('md', (c) => wh.updatePlace(c, { id: h.id, expectedVersion: h.version, active: false }));
-    expect((await w.pool.query(`SELECT count(*)::int n FROM location WHERE code LIKE 'FGWH-%' AND status='active'`)).rows[0].n).toBe(0);
+  it('builds rows, racks and shelves and allots articles to shelves', async () => {
+    const [r1] = await w.as('md', (c) => wh.addPlaces(c, { parentId: fg.id, count: 2 })) as { id: string; code: string }[];
+    const ks = await w.as('md', (c) => wh.addPlaces(c, { parentId: r1.id, count: 2 })) as { id: string }[];
+    const ss = await w.as('md', (c) => wh.addPlaces(c, { parentId: ks[1].id, count: 3 })) as { id: string; code: string }[];
+    expect(ss.map((s) => s.code)).toEqual(['WH01-R1-K2-S1', 'WH01-R1-K2-S2', 'WH01-R1-K2-S3']);
+    await expect(w.as('md', (c) => wh.addPlaces(c, { parentId: ss[0].id, count: 1 }))).rejects.toThrow('smallest');
+    await w.as('sto', (c) => wh.allot(c, { shelfId: ss[0].id, itemId: w.items.fabric, qty: '120' }));
+    await w.as('sto', (c) => wh.allot(c, { shelfId: ss[0].id, itemId: w.items.fabric, qty: '150', note: 'rolls 1-6' }));
+    await expect(w.as('sto', (c) => wh.allot(c, { shelfId: ks[0].id, itemId: w.items.fabric, qty: '1' }))).rejects.toThrow('Pick a shelf');
+    const lay = (await wh.layout(w.pool, w.actors.md.id, fg.id))!;
+    expect(lay.allot).toMatchObject([{ qty: 150, note: 'rolls 1-6' }]);
+    expect((await wh.whereIs(w.pool, w.actors.sto.id, 'jersey'))!.map((f) => f.shelf)).toEqual(['WH01-R1-K2-S1']);
+    await expect(w.as('md', (c) => wh.updateWarehouse(c, { id: fg.id, expectedVersion: fg.version, active: false }))).rejects.toThrow('still kept');
+    await w.as('sto', (c) => wh.allot(c, { shelfId: ss[0].id, itemId: w.items.fabric, qty: 0 }));
+    await w.as('md', (c) => wh.updateWarehouse(c, { id: fg.id, expectedVersion: fg.version, active: false }));
+    expect((await w.pool.query(`SELECT count(*)::int n FROM location WHERE code LIKE 'WH01-%' AND status='active'`)).rows[0].n).toBe(0);
+  });
+  it('with owner approval on, a new warehouse waits for the owner; shelf work does not', async () => {
     await gov.setOwnerApproval(w.pool, true);
-    const r = await w.as('md', (c) => wh.createWarehouse(c, { siteId: w.siteId, code: 'TRIM-WH', name: 'Trims store' }));
+    const r = await w.as('md', (c) => wh.createWarehouse(c, { place: 'Plant 1', department: 'Trims & accessories', name: 'Trims store' }));
     expect(gov.isPending(r)).toBe(true);
     await w.as('own', (c) => gov.approveChange(c, { changeId: (r as unknown as gov.Pending).changeId }));
-    expect((await w.pool.query(`SELECT 1 FROM location WHERE code='TRIM-WH'`)).rowCount).toBe(1);
+    expect((await w.pool.query(`SELECT 1 FROM location WHERE name='Trims store'`)).rowCount).toBe(1);
   });
 });

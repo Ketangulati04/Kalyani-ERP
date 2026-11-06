@@ -1,19 +1,25 @@
 import type { World } from './demo.js';
 import * as wh from '../domain/warehouses.js';
 
-/** Browser demo only: rows, racks and shelves in fabric store A, and a finished-goods warehouse. */
+/** Browser demo only: two warehouses with rows, racks and shelves, and some articles allotted to shelves. */
 export async function seedWarehouseDemo(w: World) {
   const q = async (sql: string, args: unknown[] = []) => (await w.pool.query(sql, args)).rows;
+  type P = { id: string; code: string };
   const fill = async (whId: string, rows: number, racks: number, shelves: number) => {
-    const rs = await w.as('md', (c) => wh.addPlaces(c, { parentId: whId, count: rows })) as { id: string }[];
-    for (const r of rs) {
-      const ks = await w.as('md', (c) => wh.addPlaces(c, { parentId: r.id, count: racks })) as { id: string }[];
-      for (const k of ks) await w.as('md', (c) => wh.addPlaces(c, { parentId: k.id, count: shelves }));
-    }
+    const out: P[] = [];
+    for (const r of await w.as('md', (c) => wh.addPlaces(c, { parentId: whId, count: rows })) as P[])
+      for (const k of await w.as('md', (c) => wh.addPlaces(c, { parentId: r.id, count: racks })) as P[])
+        out.push(...(await w.as('md', (c) => wh.addPlaces(c, { parentId: k.id, count: shelves })) as P[]));
+    return out;
   };
-  const store = (await q(`SELECT id FROM location WHERE code='STORE-A'`))[0].id;
-  await q(`UPDATE location SET address='Ground floor, east block', note='Knitted and woven fabric rolls' WHERE id=$1`, [store]);
-  await fill(store, 2, 3, 4);
-  const fg = await w.as('md', (c) => wh.createWarehouse(c, { siteId: w.siteId, code: 'FG-WH', name: 'Finished goods warehouse', address: 'First floor, packing hall', note: 'Boxed garments ready for dispatch' })) as { id: string };
-  await fill(fg.id, 3, 2, 5);
+  const store = (await q(`SELECT id, version FROM location WHERE code='STORE-A'`))[0];
+  await w.as('md', (c) => wh.updateWarehouse(c, { id: store.id, expectedVersion: store.version, name: 'Fabric store A', place: 'Plant 1, Peenya', department: 'Fabric', address: 'Ground floor, east block, Peenya Industrial Area, Bengaluru' }));
+  const fabricShelves = await fill(store.id, 2, 3, 4);
+  const fg = await w.as('md', (c) => wh.createWarehouse(c, { name: 'Finished goods warehouse', place: 'Plant 1, Peenya', department: 'Finished goods', address: 'First floor, packing hall' })) as P;
+  const fgShelves = await fill(fg.id, 3, 2, 5);
+  await w.as('md', (c) => wh.createWarehouse(c, { name: 'Trims store', place: 'Plant 1, Peenya', department: 'Trims & accessories', address: 'Ground floor, next to cutting' }));
+  const mats = await q(`SELECT id FROM item WHERE kind IN ('FABRIC') AND status='active' ORDER BY code LIMIT 6`);
+  for (const [k, m] of mats.entries()) await w.as('sto', (c) => wh.allot(c, { shelfId: fabricShelves[k * 2].id, itemId: m.id, qty: 120 + k * 35 }));
+  const skus = await q(`SELECT item_id AS id FROM sku ORDER BY code LIMIT 8`);
+  for (const [k, s] of skus.entries()) await w.as('sto', (c) => wh.allot(c, { shelfId: fgShelves[k].id, itemId: s.id, qty: 48 + k * 12 }));
 }
