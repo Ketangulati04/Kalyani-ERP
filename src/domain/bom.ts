@@ -44,6 +44,8 @@ function checkSizesColours(sizes: string[], colours: Colour[], cups: string[] = 
   for (const c of cups) { if (!/^[A-Z]{1,3}$/.test(c)) throw badRequest(`Cup "${c}": 1 to 3 capital letters, like B or DD`); if (cu.has(c)) throw badRequest(`Cup ${c} is listed twice`); cu.add(c); }
   if (cups.length > 8) throw badRequest('Up to 8 cups');
 }
+/** Colour code → name, from the Colours master. */
+export async function colourNames(db: Db, codes: string[]) { return new Map((await getColours(db, codes)).map((c) => [c.code, c.name])); }
 /** Colours come from the Colours master: the code must be there, and its name is the master's name. */
 async function resolveColours(db: Db, colours: (Colour | { code: string; name?: string } | string)[], keep: Colour[] = []) {
   const codes = colours.map((c) => (typeof c === 'string' ? c : c.code).trim().toUpperCase());
@@ -152,9 +154,19 @@ export async function createSkus(ctx: Ctx, i: { styleId: string; combos?: { size
   const s = (await ctx.db.query('SELECT * FROM product_style WHERE id=$1 FOR UPDATE', [i.styleId])).rows[0];
   if (!s) throw notFound('Article');
   if (s.status === 'disable') throw invalidState(`${s.code} is disabled. Make it active first`);
-  const colours = s.colours as Colour[]; const cups = (s.cups as string[]).length ? s.cups as string[] : [''];
+  // A combo article has one SKU per size and cup, of the colour MIX; its colours are what goes inside.
+  const combo = !!s.combo_of;
+  const colours: Colour[] = combo ? [{ code: 'MIX', name: 'Combo' }] : s.colours as Colour[]; const cups = (s.cups as string[]).length ? s.cups as string[] : [''];
   if (!colours.length) throw badRequest('Add at least one colour to the article first');
   const combos = i.combos ?? colours.flatMap((c) => cups.flatMap((cup) => (s.sizes as string[]).map((size) => ({ size, colour: c.code, cup }))));
+  if (combo) {
+    const parent = (await ctx.db.query('SELECT code FROM product_style WHERE id=$1', [s.combo_of])).rows[0];
+    const lines = (await ctx.db.query('SELECT colour_code FROM combo_line WHERE style_id=$1', [s.id])).rows.map((r) => r.colour_code as string);
+    for (const c of combos) for (const col of lines) {
+      if (!(await ctx.db.query('SELECT 1 FROM sku WHERE style_id=$1 AND colour_code=$2 AND cup=$3 AND size=$4', [s.combo_of, col, (c.cup ?? '').toUpperCase(), c.size])).rowCount)
+        throw invalidState(`${parent.code} has no SKU for ${col}${c.cup ? ' cup ' + c.cup.toUpperCase() : ''} size ${c.size} yet. Make the parent's SKUs first`);
+    }
+  }
   if (!combos.length) throw badRequest('Pick at least one size and colour');
   if (combos.length > 400) throw badRequest('Up to 400 SKUs at a time');
   const active = (await ctx.db.query(`SELECT approved_by FROM bom WHERE style_id=$1 AND status='active'`, [s.id])).rows[0];
@@ -166,13 +178,13 @@ export async function createSkus(ctx: Ctx, i: { styleId: string; combos?: { size
     const col = colours.find((x) => x.code === c.colour); if (!col) throw badRequest(`Colour ${c.colour} is not in this article`);
     if (!cups.includes(cup)) throw badRequest((s.cups as string[]).length ? `Cup ${cup || '(none)'} is not in this article` : 'This article has no cups');
     if ((await ctx.db.query('SELECT 1 FROM sku WHERE style_id=$1 AND size=$2 AND colour_code=$3 AND cup=$4', [s.id, c.size, c.colour, cup])).rowCount) continue;
-    const code = skuCode(s.code, col.code, c.size, cup);
+    const code = combo ? `${s.code}-${cup ? cup + '-' : ''}${clean(c.size)}` : skuCode(s.code, col.code, c.size, cup);
     if (code.length > 40) throw badRequest(`SKU code ${code} is too long`);
     if ((await ctx.db.query('SELECT 1 FROM item WHERE code=$1', [code])).rowCount) throw badRequest(`The code ${code} is already used by another item`);
     const it = (await ctx.db.query(
       `INSERT INTO item(code,name,kind,stock_unit,tracking,status,attributes,created_by,approved_by,material_type_id,hsn_code,gst_rate,description)
        VALUES ($1,$2,'FG','PC','LOT',$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-      [code, `${s.name} · ${col.name}${cup ? ' · ' + cup : ''} · ${c.size}`, active ? 'active' : 'draft', JSON.stringify({ style: s.code, size: c.size, colour: col.name, colourCode: col.code, ...(cup ? { cup } : {}) }), ctx.actor.id, active?.approved_by ?? null, type?.id ?? null, s.hsn_code, s.gst_rate, s.description])).rows[0];
+      [code, `${s.name} · ${combo ? '' : col.name + ' · '}${cup ? cup + ' · ' : ''}${c.size}`, active || combo ? 'active' : 'draft', JSON.stringify({ style: s.code, size: c.size, colour: col.name, colourCode: col.code, ...(cup ? { cup } : {}), ...(combo ? { combo: true } : {}) }), ctx.actor.id, active?.approved_by ?? null, type?.id ?? null, s.hsn_code, s.gst_rate, s.description])).rows[0];
     const k = (await ctx.db.query(`INSERT INTO sku(style_id,item_id,code,size,colour_code,cup,created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, [s.id, it.id, code, c.size, c.colour, cup, ctx.actor.id])).rows[0];
     made.push({ id: k.id, code });
   }
@@ -186,7 +198,9 @@ export async function listStyles(db: Db, userId: string) {
   await assertCan(db, userId, 'bom.view', ANY);
   return (await db.query(
     `SELECT s.id, s.code, s.name, s.category, s.status, s.version, s.sizes, s.colours, s.cups, s.packing, s.pcs_per_pack, s.rate::text, s.mrp::text, s.hsn_code, s.commodity, s.launched_on::text,
-            s.brand_id, s.category_id, b.name AS brand, c.name AS category_name, cardinality(s.sizes) AS n_sizes, jsonb_array_length(s.colours) AS n_colours, cardinality(s.cups) AS n_cups,
+            s.brand_id, s.category_id, b.name AS brand, c.name AS category_name, s.combo_of, (SELECT p.code FROM product_style p WHERE p.id=s.combo_of) AS combo_of_code,
+            (SELECT json_agg(json_build_object('colour', cl.colour_code, 'qty', cl.qty) ORDER BY cl.colour_code) FROM combo_line cl WHERE cl.style_id=s.id) AS combo_lines,
+            (SELECT count(*) FROM product_style x WHERE x.combo_of=s.id)::int AS n_combos, cardinality(s.sizes) AS n_sizes, jsonb_array_length(s.colours) AS n_colours, cardinality(s.cups) AS n_cups,
             (SELECT count(*) FROM sku_ean e JOIN sku k ON k.id=e.sku_id WHERE k.style_id=s.id AND e.kind='piece')::int AS n_piece_bc,
             (SELECT count(*) FROM sku_ean e JOIN sku k ON k.id=e.sku_id WHERE k.style_id=s.id AND e.kind='box')::int AS n_box_bc,
             (SELECT count(*) FROM sku k WHERE k.style_id=s.id)::int AS n_skus,
@@ -308,6 +322,7 @@ export async function startBom(ctx: Ctx, i: { styleId: string; copyFromBomId?: s
   await assertCan(ctx.db, ctx.actor.id, 'bom.create', ANY);
   const s = (await ctx.db.query('SELECT * FROM product_style WHERE id=$1 FOR UPDATE', [i.styleId])).rows[0];
   if (!s) throw notFound('Style');
+  if (s.combo_of) throw invalidState(`${s.code} is a combo: it is packed from its parent's colour SKUs, so it has no BOM of its own`);
   const open = (await ctx.db.query(`SELECT version FROM bom WHERE style_id=$1 AND status IN ('draft','submitted')`, [s.id])).rows[0];
   if (open) throw invalidState(`Version ${open.version} is already being worked on. Finish or discard it first`);
   const from = i.copyFromBomId ? (await ctx.db.query('SELECT * FROM bom WHERE id=$1 AND style_id=$2', [i.copyFromBomId, s.id])).rows[0]

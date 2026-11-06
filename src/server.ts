@@ -14,6 +14,7 @@ import * as bcs from './domain/barcodes.js';
 import * as bom from './domain/bom.js';
 import * as bulk from './domain/bulk.js';
 import * as catalog from './domain/catalog.js';
+import * as combo from './domain/combo.js';
 import * as plan from './domain/planning.js';
 import * as prod from './domain/production.js';
 import { startDailyPlan } from './jobs/daily-plan.js';
@@ -242,6 +243,11 @@ export async function buildServer(pool: Pool): Promise<FastifyInstance> {
   cmd('/api/styles/:id/barcodes', 'style.barcodes', none, (c, _b, p) => catalog.fillEans(c, p.id));
   cmd('/api/skus/:id/barcode', 'sku.barcode', z.object({ kind: z.enum(['piece', 'box']), code: z.string() }), (c, b, p) => catalog.setEan(c, { skuId: p.id, kind: b.kind, code: b.code }));
   app.get('/api/barcodes/ean/:code', read((db, a, r) => catalog.findEan(db, a.id, (r.params as { code: string }).code)));
+  const comboLines = z.array(z.object({ colour: z.string(), qty: z.number().int() })).min(1);
+  cmd('/api/styles/:id/combos', 'combo.create', z.object({ code: z.string(), name: z.string(), lines: comboLines, sizes: z.array(z.string()).optional(), cups: z.array(z.string()).optional(), packing: z.string().optional(), rate: z.string().nullish(), mrp: z.string().nullish(), launchedOn: z.string().nullish(), description: z.string().optional() }), (c, b, p) => combo.createCombo(c, { parentId: p.id, ...b }), true);
+  cmd('/api/combos/:id/lines', 'combo.lines', z.object({ lines: comboLines }), (c, b, p) => combo.setComboLines(c, { styleId: p.id, lines: b.lines }));
+  app.get('/api/combos/:id', read((db, a, r) => combo.getCombo(db, a.id, (r.params as { id: string }).id, (r.query as { site?: string }).site)));
+  cmd('/api/combos/make', 'combo.make', z.object({ siteId: id, comboSkuId: id, qty: z.number().int() }), (c, b) => combo.makeCombos(c, b));
   app.get('/api/catalog/options', read(async () => ({ packings: catalog.PACKINGS, commodities: catalog.COMMODITIES, cups: catalog.CUPS, statuses: catalog.ARTICLE_STATUS })));
   for (const [path, kind] of [['brands', 'brand'], ['categories', 'category'], ['colours', 'colour']] as const) {
     app.get(`/api/${path}`, read((db, a) => catalog.listMasters(db, a.id, kind)));

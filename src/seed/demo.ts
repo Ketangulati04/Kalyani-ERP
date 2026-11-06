@@ -10,6 +10,7 @@ import { seedHrBase, seedHrRecent } from './hr-demo.js';
 import { seedOwnerBase, seedOwnerFloor } from './owner-demo.js';
 import { seedMastersDemo } from './masters-demo.js';
 import { seedCatalog } from './catalog-demo.js';
+import { seedComboDemo } from './combo-demo.js';
 import { seedPlanningDemo } from './planning-demo.js';
 import { seedAiDemo } from './ai-demo.js';
 
@@ -105,6 +106,6 @@ export async function buildWorld(pool: Pool, password = 'Demo-Passw0rd!', opts: 
   await seedOwnerBase(world);
   if (opts.recent !== false) await seedHrRecent(world);
   if (opts.owner) await seedOwnerFloor(world);
-  if (opts.masters) { await seedMastersDemo(world); await seedPlanningDemo(world); await seedAiDemo(world); }
+  if (opts.masters) { await seedMastersDemo(world); await seedPlanningDemo(world); await seedComboDemo(world); await seedAiDemo(world); }
   return world;
 }

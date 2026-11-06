@@ -62,14 +62,27 @@ export async function computePlan(db: Db, userId: string) {
   const byStyle = new Map<string, typeof bomLines>(); for (const l of bomLines) byStyle.set(l.style_id, [...(byStyle.get(l.style_id) ?? []), l]);
   const need = new Map<string, number[]>(); const addNeed = (id: string, m: number, q: number) => { const a = need.get(id) ?? Array(months.length).fill(0); a[m] += q; need.set(id, a); };
 
+  // Combos are packed from colour SKUs: what a combo sells, its colour SKUs have to be made for (pieces per combo × combos),
+  // and combos already in stock hold those pieces. Combos themselves are never cut, so they are not planned on their own.
+  const comboAvg = new Map<string, number>(), comboHand = new Map<string, number>();
+  for (const r of (await db.query(
+    `SELECT k.item_id AS combo_item, ck.item_id AS child_item, cl.qty FROM sku k JOIN product_style s ON s.id=k.style_id AND s.combo_of IS NOT NULL AND s.status='active'
+       JOIN combo_line cl ON cl.style_id=s.id JOIN sku ck ON ck.style_id=s.combo_of AND ck.colour_code=cl.colour_code AND ck.cup=k.cup AND ck.size=k.size`)).rows) {
+    const cip = ips.get(r.combo_item) ?? {};
+    const cavg = cip.monthly_demand != null ? n(cip.monthly_demand) : (salesAvg.get(r.combo_item) ?? 0);
+    comboAvg.set(r.child_item, (comboAvg.get(r.child_item) ?? 0) + cavg * r.qty);
+    comboHand.set(r.child_item, (comboHand.get(r.child_item) ?? 0) + (onHand.get(r.combo_item) ?? 0) * r.qty);
+  }
+
   const skus = skuRows.map((k) => {
     const ip = ips.get(k.item_id) ?? {};
-    const avg = ip.monthly_demand != null ? n(ip.monthly_demand) : (salesAvg.get(k.item_id) ?? 0);
+    const own = ip.monthly_demand != null ? n(ip.monthly_demand) : (salesAvg.get(k.item_id) ?? 0);
+    const fromCombos = comboAvg.get(k.item_id) ?? 0; const avg = own + fromCombos;
     const cover = (ip.cover_days as number | null) ?? set.cover_days;
     const min = r4(Math.max(n(ip.manual_min), (avg * cover) / 30));
-    let open = onHand.get(k.item_id) ?? 0; const hand = open;
+    let open = (onHand.get(k.item_id) ?? 0) + (comboHand.get(k.item_id) ?? 0); const hand = open;
     const rows: PlanRow[] = months.map((m, mi) => {
-      const demand = demandOverride.get(`${k.item_id}|${m}`) ?? Math.max(avg, orderDemand.get(`${k.item_id}|${m}`) ?? 0);
+      const demand = (demandOverride.get(`${k.item_id}|${m}`) ?? Math.max(own, orderDemand.get(`${k.item_id}|${m}`) ?? 0)) + fromCombos;
       const production = Math.ceil(Math.max(0, demand + min - open) - 1e-9);
       const closing = open + production - demand;
       const row = { month: m, demand: r4(demand), opening: r4(open), production, closing: r4(closing) }; open = closing;
@@ -79,7 +92,7 @@ export async function computePlan(db: Db, userId: string) {
       return row;
     });
     const idle = avg === 0 && min === 0 && !rows.some((r) => r.demand > 0);
-    return { sku_id: k.sku_id as string, style_id: k.style_id as string, item_id: k.item_id as string, code: k.code as string, style: k.style as string, size: k.size as string, colour: k.colour_code as string, bom_version: k.bom_version as number, on_hand: r4(hand), avg_demand: r4(avg), cover_days: cover, min, manual_min: ip.manual_min != null ? n(ip.manual_min) : null, monthly_demand: ip.monthly_demand != null ? n(ip.monthly_demand) : null, idle, rows, pieces: rows.reduce((a, r) => a + r.production, 0) };
+    return { sku_id: k.sku_id as string, style_id: k.style_id as string, item_id: k.item_id as string, code: k.code as string, style: k.style as string, size: k.size as string, colour: k.colour_code as string, bom_version: k.bom_version as number, on_hand: r4(hand), avg_demand: r4(avg), from_combos: r4(fromCombos), cover_days: cover, min, manual_min: ip.manual_min != null ? n(ip.manual_min) : null, monthly_demand: ip.monthly_demand != null ? n(ip.monthly_demand) : null, idle, rows, pieces: rows.reduce((a, r) => a + r.production, 0) };
   });
 
   // ── supply already on the way: open purchase orders and open purchase requests ──
