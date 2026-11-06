@@ -88,6 +88,8 @@ export async function chatView(): Promise<Raw> {
 }
 
 // ───────────────────────── company side: the vendor inbox ─────────────────────────
+/** Open the conversation with one vendor (from the vendor list). */
+export function openInbox(partnerId: string) { st.inboxVendor = partnerId; st.inboxTab = 'messages'; S.view = 'vinbox'; location.hash = '#vinbox'; void R.render(); }
 export async function inboxView(): Promise<Raw> {
   const d = await read(async (db) => {
     const ib = await vp.inbox(db, uid()); if (!ib) return null;

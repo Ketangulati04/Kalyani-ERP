@@ -315,7 +315,17 @@ export function readVendorType(v: string | undefined): VendorType | undefined {
   if (['both', 'purchaseandsubcontracting', 'purchase+subcontracting'].includes(t)) return 'both';
   throw badRequest(`Vendor type: purchase, sub-contracting or both (got "${v}")`);
 }
-export type PartnerProfile = { name?: string; gstin?: string; pan?: string; state?: string; city?: string; phone?: string; email?: string; paymentDays?: number | null; notes?: string; bankAccount?: string };
+/** What a vendor supplies. Raw material and finished goods make it a purchase vendor; sub-contracting and stitching make it a job-work vendor. */
+export const SUPPLIES: Record<string, string> = { raw: 'Raw material', fg: 'Finished goods', sub: 'Sub-contracting', stitch: 'Stitching' };
+const suppliesOf = (t: VendorType) => (t === 'both' ? ['raw', 'sub'] : t === 'subcontract' ? ['sub'] : ['raw']);
+function checkSupplies(x: string[]) {
+  const s = [...new Set(x)]; if (!s.length) throw badRequest('Say what the vendor supplies: raw material, finished goods, sub-contracting or stitching');
+  const bad = s.find((k) => !SUPPLIES[k]); if (bad) throw badRequest(`Unknown supply ${bad}`);
+  const purchase = s.includes('raw') || s.includes('fg'), subcontract = s.includes('sub') || s.includes('stitch');
+  return { supplies: s, vt: (purchase && subcontract ? 'both' : subcontract ? 'subcontract' : 'purchase') as VendorType };
+}
+export type PartnerProfile = { name?: string; gstin?: string; pan?: string; state?: string; city?: string; phone?: string; email?: string; paymentDays?: number | null; notes?: string; bankAccount?: string;
+  supplies?: string[]; earlyPayDiscount?: string | number | null; earlyPayDays?: number | null; shippingTerms?: 'included' | 'extra' | null };
 
 function checkProfile(p: PartnerProfile) {
   if (p.gstin && !GSTIN_RE.test(p.gstin.toUpperCase())) throw badRequest('GSTIN looks wrong — it has 15 characters, like 29ABCDE1234F1Z5');
@@ -325,6 +335,9 @@ function checkProfile(p: PartnerProfile) {
   if (p.phone && !/^[+\d][\d\s-]{6,16}$/.test(p.phone)) throw badRequest('Phone number looks wrong');
   checkState(p.state);
   if (p.paymentDays != null && !(Number.isInteger(p.paymentDays) && p.paymentDays >= 0 && p.paymentDays <= 365)) throw badRequest('Payment days: 0 to 365');
+  if (p.earlyPayDiscount != null && String(p.earlyPayDiscount).trim() !== '' && !(Number(p.earlyPayDiscount) >= 0 && Number(p.earlyPayDiscount) <= 25)) throw badRequest('Early payment discount: 0 to 25 %');
+  if (p.earlyPayDays != null && !(Number.isInteger(p.earlyPayDays) && p.earlyPayDays >= 0 && p.earlyPayDays <= 365)) throw badRequest('Early payment within: 0 to 365 days');
+  if (p.shippingTerms != null && !['included', 'extra'].includes(p.shippingTerms)) throw badRequest('Shipping: included in the price, or extra');
 }
 
 export async function createParty(ctx: Ctx, i: PartnerProfile & { name: string; role: 'vendor' | 'subcontractor'; vendorType?: VendorType; code?: string; contact?: { name: string; phone?: string; email?: string; role?: string }; billing?: AddressInput; shipping?: AddressInput; shippingSameAsBilling?: boolean }) {
@@ -338,14 +351,16 @@ export async function createParty(ctx: Ctx, i: PartnerProfile & { name: string; 
   if (dup.rowCount) throw badRequest(`Possible duplicate — already on file as ${dup.rows[0].code}`);
   // Customers (distributors and retailers) live in the CRM app; the ERP keeps vendors and job-work subcontractors.
   if (!['vendor', 'subcontractor'].includes(i.role)) throw badRequest('Role: vendor or subcontractor. Customers are kept in the CRM app');
-  const vt = i.vendorType ?? (i.role === 'subcontractor' ? 'subcontract' : 'purchase');
+  const sup = i.supplies?.length ? checkSupplies(i.supplies) : null;
+  const vt = sup?.vt ?? i.vendorType ?? (i.role === 'subcontractor' ? 'subcontract' : 'purchase');
   if (!(vt in VENDOR_TYPES)) throw badRequest('Vendor type: purchase, subcontract or both');
   const flags = flagsOf(vt);
   const code = i.code?.trim().toUpperCase() || (await nextCode(ctx.db, 'partner', 'V'));
   const r = await ctx.db.query(
-    `INSERT INTO partner(code,name,is_vendor,is_customer,is_subcontractor,gstin,pan,state,city,phone,email,payment_days,notes,bank_account,created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
-    [code, i.name.trim(), flags.purchase, false, flags.subcontract, i.gstin?.toUpperCase() || null, i.pan?.toUpperCase() || null, i.state || null, i.city || null, i.phone || null, i.email || null, i.paymentDays ?? null, i.notes || null, i.bankAccount || null, ctx.actor.id]);
+    `INSERT INTO partner(code,name,is_vendor,is_customer,is_subcontractor,gstin,pan,state,city,phone,email,payment_days,notes,bank_account,created_by,supplies,early_pay_discount,early_pay_days,shipping_terms)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING *`,
+    [code, i.name.trim(), flags.purchase, false, flags.subcontract, i.gstin?.toUpperCase() || null, i.pan?.toUpperCase() || null, i.state || null, i.city || null, i.phone || null, i.email || null, i.paymentDays ?? null, i.notes || null, i.bankAccount || null, ctx.actor.id,
+     sup?.supplies ?? suppliesOf(vt), i.earlyPayDiscount === '' ? null : i.earlyPayDiscount ?? null, i.earlyPayDays ?? null, i.shippingTerms ?? null]);
   const p = r.rows[0];
   if (i.contact?.name.trim()) await ctx.db.query(`INSERT INTO partner_contact(partner_id,name,role,phone,email,is_primary) VALUES ($1,$2,$3,$4,$5,true)`, [p.id, i.contact.name.trim(), i.contact.role || null, i.contact.phone || null, i.contact.email || null]);
   if (i.billing) await insertAddress(ctx, p.id, 'billing', i.billing);
@@ -367,7 +382,10 @@ async function updatePartyNow(ctx: Ctx, i: PartnerProfile & { partnerId: string;
   if (gstin && pan && gstin.slice(2, 12) !== pan) throw badRequest('PAN does not match the GSTIN');
   if (gstin && gstin !== p.gstin && (await ctx.db.query('SELECT 1 FROM partner WHERE gstin=$1 AND id<>$2', [gstin, p.id])).rowCount) throw badRequest('Another party already has this GSTIN');
   if (i.vendorType && !(i.vendorType in VENDOR_TYPES)) throw badRequest('Vendor type: purchase, subcontract or both');
-  const flags = i.vendorType ? flagsOf(i.vendorType) : { purchase: p.is_vendor as boolean, subcontract: p.is_subcontractor as boolean };
+  const sup = i.supplies ? checkSupplies(i.supplies) : null;
+  const newType = sup?.vt ?? i.vendorType;
+  const supplies = sup?.supplies ?? (i.vendorType && i.vendorType !== typeOf(p) ? suppliesOf(i.vendorType) : p.supplies);
+  const flags = newType ? flagsOf(newType) : { purchase: p.is_vendor as boolean, subcontract: p.is_subcontractor as boolean };
   if (p.is_vendor && !flags.purchase && (await ctx.db.query(`SELECT 1 FROM purchase_order WHERE partner_id=$1 AND status IN ('draft','approval_pending','approved','released','acknowledged','partial_receipt')`, [p.id])).rowCount)
     throw invalidState('This vendor has open purchase orders, so it must stay a purchase vendor until they are finished');
   if (p.is_subcontractor && !flags.subcontract && (await ctx.db.query(`SELECT 1 FROM work_order WHERE processor_id=$1 AND status IN ('draft','issued')`, [p.id])).rowCount)
@@ -376,9 +394,11 @@ async function updatePartyNow(ctx: Ctx, i: PartnerProfile & { partnerId: string;
   const reverify = sensitive && ['active', 'suspended'].includes(p.status);
   const r = await ctx.db.query(
     `UPDATE partner SET name=$2, gstin=$3, pan=$4, state=$5, city=$6, phone=$7, email=$8, payment_days=$9, notes=$10, bank_account=$11,
-            bank_verified_by = CASE WHEN $12 THEN NULL ELSE bank_verified_by END, status = CASE WHEN $12 THEN 'verification' ELSE status END, is_vendor=$13, is_subcontractor=$14, version=version+1
+            bank_verified_by = CASE WHEN $12 THEN NULL ELSE bank_verified_by END, status = CASE WHEN $12 THEN 'verification' ELSE status END, is_vendor=$13, is_subcontractor=$14,
+            supplies=$15, early_pay_discount=$16, early_pay_days=$17, shipping_terms=$18, version=version+1
       WHERE id=$1 RETURNING *`,
-    [i.partnerId, i.name?.trim() || p.name, gstin, pan, i.state ?? p.state, i.city ?? p.city, i.phone ?? p.phone, i.email ?? p.email, i.paymentDays === undefined ? p.payment_days : i.paymentDays, i.notes ?? p.notes, bank, reverify, flags.purchase, flags.subcontract]);
+    [i.partnerId, i.name?.trim() || p.name, gstin, pan, i.state ?? p.state, i.city ?? p.city, i.phone ?? p.phone, i.email ?? p.email, i.paymentDays === undefined ? p.payment_days : i.paymentDays, i.notes ?? p.notes, bank, reverify, flags.purchase, flags.subcontract,
+     supplies, i.earlyPayDiscount === undefined ? p.early_pay_discount : (i.earlyPayDiscount === '' ? null : i.earlyPayDiscount), i.earlyPayDays === undefined ? p.early_pay_days : i.earlyPayDays, i.shippingTerms === undefined ? p.shipping_terms : i.shippingTerms]);
   const mask = (x: Record<string, unknown>) => ({ ...x, bank_account: x.bank_account ? '••••' + String(x.bank_account).slice(-4) : null });
   await audit(ctx, { action: 'partner.update', entityType: 'partner', entityId: p.id, before: mask(p), after: mask(r.rows[0]), reason: reverify ? 'Bank/GSTIN changed — sent back for verification' : null });
   return { ...r.rows[0], sentBack: reverify };
@@ -459,21 +479,23 @@ async function reactivatePartyNow(ctx: Ctx, i: { partnerId: string; expectedVers
   return r.rows[0];
 }
 
-export async function listParties(db: Db, userId: string, f: { role: 'vendor'; type?: 'purchase' | 'subcontract'; q?: string; status?: string }) {
+export async function listParties(db: Db, userId: string, f: { role: 'vendor'; type?: 'purchase' | 'subcontract'; supply?: string; q?: string; status?: string }) {
   if (!(await can(db, userId, 'partner.view', ANY))) return null;
   const q = f.q?.trim() ? `%${f.q.trim().toLowerCase()}%` : null;
   return (await db.query(
     `SELECT p.id, p.code, p.name, p.status, p.version, p.gstin, p.city, p.state, p.phone, p.email, p.payment_days, p.is_vendor, p.is_subcontractor,
             CASE WHEN p.is_vendor AND p.is_subcontractor THEN 'both' WHEN p.is_subcontractor THEN 'subcontract' ELSE 'purchase' END AS vendor_type,
             (SELECT count(*) FROM work_order w WHERE w.processor_id=p.id)::int AS job_orders,
-            (SELECT name FROM partner_contact c WHERE c.partner_id=p.id ORDER BY is_primary DESC, created_at LIMIT 1) AS contact,
+            (SELECT name FROM partner_contact c WHERE c.partner_id=p.id ORDER BY (lower(COALESCE(role,''))='owner'), is_primary DESC, created_at LIMIT 1) AS contact,
+            COALESCE((SELECT phone FROM partner_contact c WHERE c.partner_id=p.id AND phone IS NOT NULL ORDER BY (lower(COALESCE(role,''))='owner'), is_primary DESC, created_at LIMIT 1), p.phone) AS contact_phone,
+            p.supplies, EXISTS (SELECT 1 FROM vendor_user v WHERE v.partner_id=p.id) AS has_app,
             (SELECT count(*) FROM purchase_order o WHERE o.partner_id=p.id)::int AS pos,
             COALESCE((SELECT sum(total) FROM purchase_order o WHERE o.partner_id=p.id AND o.status NOT IN ('draft','cancelled')),0)::text AS po_value
        FROM partner p
       WHERE (p.is_vendor OR p.is_subcontractor)
         AND ($3::text IS NULL OR ($3 = 'purchase' AND p.is_vendor) OR ($3 = 'subcontract' AND p.is_subcontractor))
         AND ($1::text IS NULL OR lower(p.name) LIKE $1 OR lower(p.code) LIKE $1 OR lower(COALESCE(p.gstin,'')) LIKE $1 OR lower(COALESCE(p.city,'')) LIKE $1)
-        AND ($2::text IS NULL OR p.status=$2) ORDER BY p.name`, [q, f.status || null, f.type ?? null])).rows;
+        AND ($2::text IS NULL OR p.status=$2) AND ($4::text IS NULL OR $4 = ANY(p.supplies)) ORDER BY p.name`, [q, f.status || null, f.type ?? null, f.supply || null])).rows;
 }
 
 export async function getParty(db: Db, userId: string, id: string) {
@@ -485,9 +507,21 @@ export async function getParty(db: Db, userId: string, id: string) {
     `SELECT r.id, r.rate::text, r.unit, r.min_qty::text, r.effective_from, r.effective_to, r.status, r.proposed_by, i.code AS item_code, i.name AS item_name
        FROM rate r JOIN item i ON i.id=r.item_id WHERE r.partner_id=$1 ORDER BY i.code, r.effective_from DESC`, [id])).rows;
   const pos = (await db.query(`SELECT id, number, status, total::text, created_at FROM purchase_order WHERE partner_id=$1 ORDER BY created_at DESC LIMIT 8`, [id])).rows;
-  const history = (await db.query(`SELECT a.at, a.action, a.reason, u.display_name AS who FROM audit_log a LEFT JOIN app_user u ON u.id=a.actor_id WHERE a.entity_type='partner' AND a.entity_id=$1 ORDER BY a.id DESC LIMIT 12`, [id])).rows;
+  const history = (await db.query(`SELECT * FROM (
+      SELECT a.at, a.action, a.reason, u.display_name AS who, NULL::text AS ref FROM audit_log a LEFT JOIN app_user u ON u.id=a.actor_id WHERE a.entity_type='partner' AND a.entity_id=$1
+      UNION ALL SELECT o.created_at, 'po.' || o.status, NULL, u.display_name, o.number || ' · ₹' || o.total::text FROM purchase_order o LEFT JOIN app_user u ON u.id=o.created_by WHERE o.partner_id=$1
+      UNION ALL SELECT r.proposed_at, 'rate.' || r.status, r.note, u.display_name, i.code || ' ₹' || r.rate::text || ' from ' || r.effective_from::text FROM rate r JOIN item i ON i.id=r.item_id LEFT JOIN app_user u ON u.id=r.proposed_by WHERE r.partner_id=$1
+    ) h WHERE at IS NOT NULL ORDER BY at DESC LIMIT 60`, [id])).rows;
+  // what we buy from this vendor: the price in force, when it started, and how it moved from the one before
+  const materials = (await db.query(`WITH ok AS (SELECT r.*, row_number() OVER (PARTITION BY r.item_id, r.kind, COALESCE(r.process,'') ORDER BY r.effective_from DESC, r.id DESC) AS n
+        FROM rate r WHERE r.partner_id=$1 AND r.status IN ('approved','superseded') AND r.effective_from <= CURRENT_DATE)
+      SELECT i.id AS item_id, i.code, i.name, i.stock_unit AS uom, c.kind, c.process, c.rate::float AS rate, c.unit, c.effective_from AS price_date, p.rate::float AS prev_rate, p.effective_from AS prev_date,
+             (SELECT max(o.created_at)::date::text FROM po_line l JOIN purchase_order o ON o.id=l.po_id WHERE l.item_id=i.id AND o.partner_id=$1 AND o.status NOT IN ('draft','cancelled')) AS last_ordered,
+             (SELECT r2.rate::float FROM rate r2 WHERE r2.partner_id=$1 AND r2.item_id=i.id AND r2.status='proposed' ORDER BY r2.proposed_at DESC LIMIT 1) AS asked
+        FROM ok c JOIN item i ON i.id=c.item_id LEFT JOIN ok p ON p.item_id=c.item_id AND p.kind=c.kind AND COALESCE(p.process,'')=COALESCE(c.process,'') AND p.n=2
+       WHERE c.n=1 ORDER BY c.kind, i.code`, [id])).rows;
   const creator = (await db.query('SELECT display_name FROM app_user WHERE id=$1', [p.created_by])).rows[0]?.display_name ?? '';
-  return { p, contacts, addresses, rates, pos, history, creator };
+  return { p, contacts, addresses, rates, pos, history, creator, materials, hasApp: !!(await db.query('SELECT 1 FROM vendor_user WHERE partner_id=$1', [id])).rowCount };
 }
 
 // ───────────────────────── Bulk add (CSV paste) ─────────────────────────
