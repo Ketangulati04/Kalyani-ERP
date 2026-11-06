@@ -521,7 +521,9 @@ export async function getParty(db: Db, userId: string, id: string) {
         FROM ok c JOIN item i ON i.id=c.item_id LEFT JOIN ok p ON p.item_id=c.item_id AND p.kind=c.kind AND COALESCE(p.process,'')=COALESCE(c.process,'') AND p.n=2
        WHERE c.n=1 ORDER BY c.kind, i.code`, [id])).rows;
   const creator = (await db.query('SELECT display_name FROM app_user WHERE id=$1', [p.created_by])).rows[0]?.display_name ?? '';
-  return { p, contacts, addresses, rates, pos, history, creator, materials, hasApp: !!(await db.query('SELECT 1 FROM vendor_user WHERE partner_id=$1', [id])).rowCount };
+  const samples = (await db.query(`SELECT c.id, c.number, c.sample_name, c.sample_type, c.price::float AS price, c.price_unit, c.description, c.response, c.status, c.courier, c.sent_on::text, (c.photo_data IS NOT NULL) AS has_photo, du.display_name AS decided_by_name
+      FROM vendor_parcel c LEFT JOIN app_user du ON du.id=c.decided_by WHERE c.partner_id=$1 AND c.purpose='material_sample' ORDER BY c.created_at DESC`, [id])).rows;
+  return { p, contacts, addresses, rates, pos, history, creator, materials, samples, hasApp: !!(await db.query('SELECT 1 FROM vendor_user WHERE partner_id=$1', [id])).rowCount };
 }
 
 // ───────────────────────── Bulk add (CSV paste) ─────────────────────────

@@ -15,6 +15,7 @@ import { QUOTE_TYPES, QUOTE_MAX } from './rates.js';
 
 const ANY = { anySite: true } as const;
 type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+export const SAMPLE_TYPES = ['Knit fabric', 'Woven fabric', 'Lace', 'Elastic', 'Tape', 'Cup / foam', 'Hooks and eyes', 'Label', 'Packing', 'Other'];
 export const PURPOSES: Record<string, string> = { lab_dip: 'Lab dip for approval', production_sample: 'Production sample for approval', material_sample: 'Sample of a new material', other: 'Other' };
 const IMG = ['image/jpeg', 'image/png', 'image/webp'];
 const MAX = 3 * 1024 * 1024;
@@ -141,17 +142,26 @@ export async function requestPrice(ctx: Ctx, i: { itemId: string; kind?: 'purcha
 
 // ───────────────────────── courier ─────────────────────────
 /** Tell the company about a parcel on its way: lab dip, production sample or a new material's sample. */
-export async function sendParcel(ctx: Ctx, i: { purpose: string; courier: string; trackingNo?: string; sentOn: string; description: string; poId?: string | null; itemId?: string | null; colour?: string; photo?: { mime: string; dataBase64: string } }) {
+export type SampleInfo = { sampleName?: string; sampleType?: string; price?: string | number | null; priceUnit?: string };
+function sampleOf(purpose: string, i: SampleInfo) {
+  if (purpose !== 'material_sample') return { name: null, type: null, price: null, unit: null };
+  const name = (i.sampleName ?? '').trim(); if (!name) throw badRequest('Give the sample a name, e.g. "Cotton modal jersey 200 GSM"');
+  const price = i.price == null || String(i.price).trim() === '' ? null : Number(i.price);
+  if (price != null && !(price >= 0 && price < 1e9)) throw badRequest('Price: a number, 0 or more');
+  return { name: name.slice(0, 120), type: (i.sampleType ?? '').trim().slice(0, 40) || null, price, unit: price != null ? ((i.priceUnit ?? '').trim().toUpperCase() || null) : null };
+}
+export async function sendParcel(ctx: Ctx, i: SampleInfo & { purpose: string; courier: string; trackingNo?: string; sentOn: string; description: string; poId?: string | null; itemId?: string | null; colour?: string; photo?: { mime: string; dataBase64: string } }) {
   const v = await myVendor(ctx.db, ctx.actor.id);
   if (!PURPOSES[i.purpose]) throw badRequest('What is in the parcel: lab dip, production sample, material sample or other');
   if (!i.courier?.trim()) throw badRequest('Which courier?'); if (!i.description?.trim()) throw badRequest('Say what is in the parcel');
   const sent = day(i.sentOn, 'Sent on')!;
   if (i.poId && !(await ctx.db.query('SELECT 1 FROM purchase_order WHERE id=$1 AND partner_id=$2', [i.poId, v.id])).rowCount) throw notFound('Purchase order');
   const ph = image(i.photo?.mime, i.photo?.dataBase64);
+  const sm = sampleOf(i.purpose, i);
   const site = (await ctx.db.query('SELECT id FROM site ORDER BY code LIMIT 1')).rows[0].id;
   const number = await nextNumber(ctx, site, 'PCL');
-  const r = (await ctx.db.query(`INSERT INTO vendor_parcel(number, partner_id, purpose, courier, tracking_no, sent_on, description, po_id, item_id, colour, photo_mime, photo_data, sent_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id, number, status`,
-    [number, v.id, i.purpose, i.courier.trim(), i.trackingNo?.trim() || null, sent, i.description.trim(), i.poId || null, i.itemId || null, i.colour?.trim() || null, ph.mime, ph.data, ctx.actor.id])).rows[0];
+  const r = (await ctx.db.query(`INSERT INTO vendor_parcel(number, partner_id, purpose, courier, tracking_no, sent_on, description, po_id, item_id, colour, photo_mime, photo_data, sent_by, sample_name, sample_type, price, price_unit) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id, number, status`,
+    [number, v.id, i.purpose, i.courier.trim(), i.trackingNo?.trim() || null, sent, i.description.trim(), i.poId || null, i.itemId || null, i.colour?.trim() || null, ph.mime, ph.data, ctx.actor.id, sm.name, sm.type, sm.price, sm.unit])).rows[0];
   await audit(ctx, { action: 'parcel.sent', entityType: 'vendor_parcel', entityId: r.id, after: { number, purpose: i.purpose, courier: i.courier } });
   return r;
 }
@@ -161,7 +171,7 @@ export async function listParcels(db: Db, userId: string, partnerId?: string) {
   if (v) await assertCan(db, userId, 'vendor.portal', ANY); else await assertCan(db, userId, 'vendor.inbox', ANY);
   const pid = v ? v.id : partnerId ?? null;
   return (await db.query(
-    `SELECT c.id, c.number, c.purpose, c.courier, c.tracking_no, c.sent_on::text, c.description, c.colour, c.status, c.response, c.photo_mime, c.created_at, c.decided_at,
+    `SELECT c.id, c.number, c.purpose, c.courier, c.tracking_no, c.sent_on::text, c.description, c.colour, c.status, c.response, c.photo_mime, c.created_at, c.decided_at, c.sample_name, c.sample_type, c.price::float AS price, c.price_unit,
             p.name AS vendor, po.number AS po_number, i.code AS item_code, i.name AS item_name, du.display_name AS decided_by_name, (c.photo_data IS NOT NULL) AS has_photo
        FROM vendor_parcel c JOIN partner p ON p.id=c.partner_id LEFT JOIN purchase_order po ON po.id=c.po_id LEFT JOIN item i ON i.id=c.item_id LEFT JOIN app_user du ON du.id=c.decided_by
       WHERE ($1::uuid IS NULL OR c.partner_id=$1) ORDER BY c.created_at DESC`, [pid])).rows;
@@ -277,4 +287,18 @@ export async function markUpdatesSeen(ctx: Ctx) {
   await assertCan(ctx.db, ctx.actor.id, 'vendor.inbox', ANY);
   const r = await ctx.db.query('UPDATE po_vendor_update SET seen_by=$1, seen_at=now() WHERE seen_at IS NULL', [ctx.actor.id]);
   return { seen: r.rowCount ?? 0 };
+}
+
+/** The company records a new-material sample a vendor handed over or emailed (no courier): it arrives as received, waiting for a decision. */
+export async function recordSample(ctx: Ctx, i: SampleInfo & { partnerId: string; remarks?: string; photo?: { mime: string; dataBase64: string } }) {
+  await assertCan(ctx.db, ctx.actor.id, 'vendor.inbox', ANY);
+  if (!(await ctx.db.query('SELECT 1 FROM partner WHERE id=$1 AND (is_vendor OR is_subcontractor)', [i.partnerId])).rowCount) throw notFound('Vendor');
+  const sm = sampleOf('material_sample', i); const ph = image(i.photo?.mime, i.photo?.dataBase64);
+  const site = (await ctx.db.query('SELECT id FROM site ORDER BY code LIMIT 1')).rows[0].id;
+  const number = await nextNumber(ctx, site, 'PCL');
+  const r = (await ctx.db.query(`INSERT INTO vendor_parcel(number, partner_id, purpose, courier, sent_on, description, photo_mime, photo_data, sent_by, status, received_by, received_at, sample_name, sample_type, price, price_unit)
+    VALUES ($1,$2,'material_sample','By hand',CURRENT_DATE,$3,$4,$5,$6,'received',$6,now(),$7,$8,$9,$10) RETURNING id, number, status`,
+    [number, i.partnerId, (i.remarks ?? '').trim() || sm.name, ph.mime, ph.data, ctx.actor.id, sm.name, sm.type, sm.price, sm.unit])).rows[0];
+  await audit(ctx, { action: 'parcel.sample.recorded', entityType: 'vendor_parcel', entityId: r.id, after: { number, sample: sm.name, price: sm.price } });
+  return r;
 }

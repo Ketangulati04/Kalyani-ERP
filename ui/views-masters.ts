@@ -1,5 +1,7 @@
 import { html, raw, money, qty, when, chip, dateOnly, esc, type Raw } from './lib.js';
 import { S, uid, read, val, act, head, denied, R, opts, toast, todayIso } from './ctx.js';
+import * as VPD from '../src/domain/vendor-portal.js';
+import * as VPV from './views-vendor.js';
 import * as md from '../src/domain/master-data.js';
 import * as masters from '../src/domain/masters.js';
 import * as admin from '../src/domain/admin.js';
@@ -11,7 +13,7 @@ import * as cat from '../src/domain/catalog.js';
 const ANY = { anySite: true } as const;
 const st = {
   matQ: '', matType: '', matStatus: '', mat: '', lvl: '' as '' | 'below_msl' | 'reorder', newType: '', draft: {} as Record<string, string>, typ: '', unitForm: false,
-  q: { vendor: '' } as Record<string, string>, vtype: '' as string, ptab: 'account' as 'account' | 'contacts' | 'materials' | 'history', stat: { vendor: '' } as Record<string, string>, sel: { vendor: '' } as Record<string, string>,
+  q: { vendor: '' } as Record<string, string>, vtype: '' as string, ptab: 'account' as 'account' | 'contacts' | 'materials' | 'samples' | 'history', sampleOpen: false, stat: { vendor: '' } as Record<string, string>, sel: { vendor: '' } as Record<string, string>,
   importRes: null as null | { created: number; errors: { row: number; message: string }[]; dryRun: boolean; what: string },
 };
 const open = new Set<string>();
@@ -225,7 +227,7 @@ export async function partiesView(kind: 'vendor'): Promise<Raw> {
     const c = (p: string) => can(db, uid(), p, ANY);
     return { all, list, sel, items: (await db.query(`SELECT id, code, name FROM item WHERE status='active' ORDER BY code`)).rows,
       create: await c('partner.create'), edit: await c('partner.edit'), submit: await c('partner.submit'), bankOk: await c('partner.bank.approve'), approve: await c('partner.trade.approve'), suspend: await c('partner.suspend'),
-      ratePropose: await c('rate.propose'), rateApprove: await c('rate.approve'), bankView: await c('partner.bank.view') };
+      inbox: await c('vendor.inbox'), ratePropose: await c('rate.propose'), rateApprove: await c('rate.approve'), bankView: await c('partner.bank.view') };
   });
   if (!d.all) return denied(W, V ? 'Who you buy from.' : 'Who you sell to.', `Your role cannot see ${noun}s.`);
   const s = d.sel; const p = s?.p;
@@ -292,6 +294,18 @@ export async function partiesView(kind: 'vendor'): Promise<Raw> {
       <td>${m.unit ?? m.uom}</td><td class="r"><b>${money(String(m.rate))}</b></td><td>${dateOnly(String(m.price_date).slice(0, 10))}${m.last_ordered ? html`<br><small>last ordered ${dateOnly(String(m.last_ordered).slice(0, 10))}</small>` : ''}</td><td>${jump(m)}</td></tr>`)}</tbody></table></div>` : html`<p class="empty">No agreed prices with this vendor yet.</p>`}
       ${d.ratePropose && p.status === 'active' ? html`<h3>Propose a new price</h3><form class="row" data-form="addrate"><select id="rt-item">${opts(d.items.map((i) => ({ id: i.id, label: `${i.code} · ${i.name}` })))}</select><input id="rt-rate" inputmode="decimal" placeholder="Price" style="width:90px" required /><input id="rt-min" inputmode="decimal" placeholder="From qty" style="width:90px" /><input id="rt-from" type="date" value="${todayIso()}" /><button type="submit">Propose price</button></form><p class="sub">Another person approves each price. Full rate history is under Masters → Vendor rates.</p>` : ''}
       ${(s.rates as Row[]).some((r) => r.status === 'proposed' && d.rateApprove && !rateMine(r as { proposed_by: string })) ? html`<h3>Waiting for approval</h3><table class="mini"><tbody>${(s.rates as Row[]).filter((r) => r.status === 'proposed').map((r) => html`<tr><td>${r.item_code}</td><td class="r">${money(r.rate)} / ${r.unit}</td><td>from ${dateOnly(String(r.effective_from).slice(0, 10))}</td><td>${!rateMine(r as { proposed_by: string }) ? html`<button class="sm" data-act="r-approve" data-id="${r.id}">Approve</button>` : ''}</td></tr>`)}</tbody></table>` : ''}`;
+    const SST: Record<string, [string, string]> = { sent: ['info', 'On the way'], received: ['warn', 'Received, to decide'], approved: ['accepted', 'Approved'], rejected: ['rejected', 'Rejected'], resubmit: ['held', 'Asked for another'] };
+    const samples = html`${d.inbox ? (st.sampleOpen ? html`<form class="form" data-form="p-sample"><h3>Record a sample</h3><p class="sub">For a sample the vendor handed over or emailed. Samples sent through the vendor app appear here by themselves.</p><div class="grid2">
+        <label>Sample name<input id="sm-name" required placeholder="e.g. Modal jersey 200 GSM" /></label><label>Type<input id="sm-type" list="sm-types" placeholder="Knit fabric, lace, elastic…" /><datalist id="sm-types">${VPD.SAMPLE_TYPES.map((x) => html`<option value="${x}"></option>`)}</datalist></label>
+        <label>Price (₹)<input id="sm-price" inputmode="decimal" /></label><label>Per<input id="sm-unit" placeholder="KG, M, PC" /></label><label>Picture <small>(up to 3 MB)</small><input id="sm-photo" type="file" accept="image/*" /></label><label>Remarks<input id="sm-remarks" placeholder="Width, GSM, MOQ, lead time…" /></label></div>
+        <div class="row"><button class="primary" type="submit">Save sample</button><button type="button" data-act="p-sample-new">Cancel</button></div></form>` : html`<div class="row"><button data-act="p-sample-new">Record a sample</button></div>`) : ''}
+      ${(s.samples as Row[]).length ? html`<div class="sample-grid">${(s.samples as Row[]).map((x) => html`<article class="sample-card">
+        ${x.has_photo ? html`<button class="sample-pic" data-act="p-sample-photo" data-id="${x.id}" aria-label="See the picture of ${x.sample_name ?? x.number}"><img data-sample-img="${x.id}" alt="" /></button>` : html`<div class="sample-pic none">No picture</div>`}
+        <div class="sample-body"><div class="row between"><b>${x.sample_name ?? x.description}</b><span class="chip ${(SST[x.status] ?? ['neutral'])[0]}">${(SST[x.status] ?? [x.status, x.status])[1]}</span></div>
+          <small>${x.sample_type ?? 'Type not given'} · <span class="mono">${x.number}</span> · ${dateOnly(x.sent_on)}${x.courier && x.courier !== 'By hand' ? ' · ' + x.courier : ''}</small>
+          <div class="sample-price">${x.price != null ? html`<b>${money(String(x.price))}</b>${x.price_unit ? ' / ' + x.price_unit : ''}` : html`<small class="muted">no price given</small>`}</div>
+          ${x.description && x.description !== x.sample_name ? html`<p class="sub">${x.description}</p>` : ''}${x.response ? html`<p><small class="muted">Our remarks${x.decided_by_name ? ' (' + x.decided_by_name + ')' : ''}:</small> ${x.response}</p>` : ''}
+          ${d.inbox && ['sent', 'received'].includes(x.status) ? html`<form class="row" data-form="vi-decide" data-id="${x.id}"><input id="vi-c-${x.id}" placeholder="Remarks for the vendor" style="flex:1;min-width:120px" /><select id="vi-d-${x.id}"><option value="approved">Approve</option><option value="resubmit">Ask for another</option><option value="rejected">Reject</option></select><button class="sm primary" type="submit">Save</button></form>` : ''}</div></article>`)}</div>` : html`<p class="empty">No new material samples from this vendor yet.</p>`}`;
     const LBL: Record<string, string> = { 'partner.create': 'Vendor added', 'partner.update': 'Details changed', 'partner.submit': 'Sent for checking', 'partner.bank.verify': 'Bank account verified', 'partner.approve': 'Approved', 'partner.suspend': 'Made inactive', 'partner.reactivate': 'Made active again', 'partner.contact.add': 'Contact added', 'partner.contact.remove': 'Contact removed', 'partner.address.add': 'Address added', 'partner.address.update': 'Address changed', 'partner.address.remove': 'Address removed', 'rate.proposed': 'Price proposed', 'rate.approved': 'Price agreed', 'rate.superseded': 'Price agreed (later replaced)', 'rate.rejected': 'Price turned down', 'vendor.user': 'Vendor app sign-in made' };
     const history = html`<ul class="timeline">${(s.history as Row[]).map((h) => html`<li><b>${LBL[h.action] ?? (h.action.startsWith('po.') ? `Purchase order ${h.action.slice(3).replace(/_/g, ' ')}` : h.action.replace(/\./g, ' '))}</b>${h.ref ? html` · <span class="mono">${h.ref}</span>` : ''} <small>by ${h.who ?? 'system'} · ${when(h.at)}${h.reason ? ' · ' + h.reason : ''}</small></li>`)}</ul>${(s.history as Row[]).length ? '' : html`<p class="empty">Nothing yet.</p>`}`;
     return html`<div class="row between"><h2>${p.name} ${p.status === 'active' ? chip('accepted', 'Active') : p.status === 'suspended' ? chip('rejected', 'Inactive') : sChip(p.status)}</h2>${s.hasApp ? html`<button class="sm" data-act="p-chat" data-id="${p.id}">Chat on app</button>` : ''}</div>
@@ -303,8 +317,8 @@ export async function partiesView(kind: 'vendor'): Promise<Raw> {
         ${p.status === 'verification' && mine ? html`<small class="sub">Someone else must check and approve this. You cannot approve what you added.</small>` : ''}
         ${p.status === 'active' && d.suspend ? html`<button data-act="p-suspendopen">Make inactive…</button>` : ''}${p.status === 'suspended' && d.suspend ? html`<button class="primary" data-act="p-reactivate">Make active</button>` : ''}</div>
       ${open.has('suspend') ? html`<form class="row" data-form="p-suspend"><input id="p-reason" placeholder="Why? (no new orders while inactive)" style="flex:1" /><button type="submit">Confirm</button></form>` : ''}
-      <div class="tabs ptabs" role="tablist">${tab('account', 'Account')}${tab('contacts', 'Contact details', s.contacts.length)}${tab('materials', 'Materials and prices', (s.materials as Mat[]).length)}${tab('history', 'History')}</div>
-      ${st.ptab === 'account' ? account : st.ptab === 'contacts' ? contacts : st.ptab === 'materials' ? materials : history}`;
+      <div class="tabs ptabs" role="tablist">${tab('account', 'Account')}${tab('contacts', 'Contact details', s.contacts.length)}${tab('materials', 'Materials and prices', (s.materials as Mat[]).length)}${tab('samples', 'New samples', (s.samples as Row[]).length)}${tab('history', 'History')}</div>
+      ${st.ptab === 'account' ? account : st.ptab === 'contacts' ? contacts : st.ptab === 'materials' ? materials : st.ptab === 'samples' ? samples : history}${VPV.sampleViewer()}`;
   })() : html`<p class="empty">Click Profile on a ${noun} to see the details.</p>`}</div></section>`;
 }
 type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -352,6 +366,8 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
     case 'p-pick': { const on = st.sel[roleNow()] !== id; st.sel[roleNow()] = on ? id : ''; st.ptab = 'account'; open.delete('editparty'); open.delete('suspend'); await R.render(); if (on) document.getElementById('vendor-profile')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return true; }
     case 'p-edit': toggle('editparty'); return done();
     case 'p-tab': st.ptab = id as typeof st.ptab; open.delete('editparty'); return done();
+    case 'p-sample-new': st.sampleOpen = !st.sampleOpen; return done();
+    case 'p-sample-photo': await VPV.showSamplePhoto(id); return true;
     case 'p-chat': { const { openInbox } = await import('./views-vendor.js'); openInbox(id); return true; }
     case 'p-suspendopen': toggle('suspend'); return done();
     case 'p-submit': { const v = await verOf('partner', st.sel[roleNow()]); await act('Sent for checking', (c) => masters.submitPartner(c, { partnerId: st.sel[roleNow()], expectedVersion: v })); return true; }
@@ -408,6 +424,13 @@ export async function onSubmit(form: string, f?: HTMLElement, ev?: SubmitEvent):
       if (r) { open.delete('editparty'); if ((r as { sentBack?: boolean }).sentBack) toast('Sent back for checking because the GSTIN or bank account changed'); await R.render(); } return true;
     }
     case 'p-suspend': { const v = await verOf('partner', sel()); const r = await act('Suspended. No new orders can be raised', (c) => md.suspendParty(c, { partnerId: sel(), expectedVersion: v, reason: val('p-reason') })); if (r) { open.delete('suspend'); await R.render(); } return true; }
+    case 'p-sample': {
+      const file = (document.getElementById('sm-photo') as HTMLInputElement | null)?.files?.[0];
+      if (file && file.size > 3 * 1024 * 1024) { toast('That picture is over 3 MB', 'bad'); return true; }
+      const photo = file ? { mime: file.type, dataBase64: await new Promise<string>((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.readAsDataURL(file); }) } : undefined;
+      const r = await act('Sample saved', (c) => VPD.recordSample(c, { partnerId: sel(), sampleName: val('sm-name'), sampleType: val('sm-type'), price: val('sm-price'), priceUnit: val('sm-unit'), remarks: val('sm-remarks'), photo }));
+      if (r) { st.sampleOpen = false; await R.render(); } return true;
+    }
     case 'addcontact': { const k = f?.dataset.role ?? 'person'; const g = (x: string) => (document.getElementById(`ct-${x}-${k}`) as HTMLInputElement | null)?.value.trim() || undefined;
       const r = await act(k === 'owner' ? 'Owner saved' : 'Contact added', (c) => md.addContact(c, { partnerId: sel(), name: g('name') ?? '', role: k === 'owner' ? 'Owner' : g('role'), phone: g('phone'), email: g('email') })); if (r) await R.render(); return true; }
     case 'addaddr': { const r = await act('Address added', (c) => md.addAddress(c, { partnerId: sel(), kind: val('ad-kind'), ...readAddr('ad-'), makeDefault: (document.getElementById('ad-def') as HTMLInputElement).checked })); if (r) { open.delete('addaddr'); await R.render(); } return true; }
@@ -439,3 +462,13 @@ export async function onInput(t: HTMLInputElement): Promise<boolean> {
   set(); await R.render(); const el = document.getElementById(t.id) as HTMLInputElement | null; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } return true;
 }
 void esc;
+
+/** Sample thumbnails load after the page is drawn (pictures are kept apart from the list). */
+const imgCache = new Map<string, string>();
+export async function loadSampleImages() {
+  for (const el of document.querySelectorAll<HTMLImageElement>('img[data-sample-img]')) {
+    const id = el.dataset.sampleImg!;
+    if (!imgCache.has(id)) { const p = await read((db) => VPD.parcelPhoto(db, uid(), id)).catch(() => null); if (!p) continue; imgCache.set(id, `data:${p.mime};base64,${p.data}`); }
+    el.src = imgCache.get(id)!;
+  }
+}

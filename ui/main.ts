@@ -413,6 +413,7 @@ async function render() {
   window.scrollTo(0, keep.y);
   if (keep.f && !keep.f.startsWith('ag-')) (document.getElementById(keep.f) as HTMLElement | null)?.focus();
   void AG.sync();
+  void MX.loadSampleImages();
 }
 R.render = render;
 
@@ -555,6 +556,7 @@ document.addEventListener('change', async (ev) => {
   if (await MX.onChange(t)) return;
   if (await CT.onChange(t)) return;
   if (await SM.onChange(t)) return;
+  if (await VP.onChange(t)) return;
   if (await RT.onChange(t)) return;
   if (await BM.onChange(t)) return;
   if (await BK.onChange(t)) return;

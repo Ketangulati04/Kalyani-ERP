@@ -7,7 +7,7 @@ import { can } from '../src/core/permissions.js';
 
 const ANY = { anySite: true } as const;
 type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-const st = { open: '' as string, priceFor: '' as string, inboxVendor: '' as string, inboxTab: 'messages' as 'messages' | 'updates' | 'parcels', viewer: null as null | { url: string; name: string } };
+const st = { purpose: 'lab_dip' as string, open: '' as string, priceFor: '' as string, inboxVendor: '' as string, inboxTab: 'messages' as 'messages' | 'updates' | 'parcels', viewer: null as null | { url: string; name: string } };
 const PO_STATE: Record<string, [string, string]> = { released: ['warn', 'Waiting for you to accept'], acknowledged: ['info', 'Accepted'], partial_receipt: ['info', 'Part received'], completed: ['ok', 'Received in full'], short_closed: ['neutral', 'Closed'], closed: ['neutral', 'Closed'] };
 const PCL_STATE: Record<string, [string, string]> = { sent: ['info', 'On the way'], received: ['warn', 'Received, being checked'], approved: ['ok', 'Approved'], rejected: ['bad', 'Rejected'], resubmit: ['warn', 'Send another'] };
 const chipOf = (m: Record<string, [string, string]>, s: string) => html`<span class="chip ${m[s]?.[0] ?? 'neutral'}">${m[s]?.[1] ?? s}</span>`;
@@ -62,14 +62,17 @@ export async function courierView(): Promise<Raw> {
   const items = [...new Map(d.items.map((m) => [m.item_id, m])).values()];
   return html`${head('Courier', 'Tell us about every parcel you send: lab dips and production samples for approval, and samples of new materials. You see our answer here and in Messages.', html`<button class="primary" data-act="vp-open" data-id="parcel">Send a parcel</button>`)}
     ${st.open === 'parcel' ? html`<form class="card form" data-form="vp-parcel"><h2>Parcel details</h2><div class="grid2">
-      <label>What is it<select id="vp-purpose">${opts(Object.entries(vp.PURPOSES).map(([k, t]) => ({ id: k, label: t })), 'lab_dip')}</select></label><label>Courier<input id="vp-courier" required placeholder="DTDC, Blue Dart, by hand…" /></label>
+      <label>What is it<select id="vp-purpose">${opts(Object.entries(vp.PURPOSES).map(([k, t]) => ({ id: k, label: t })), st.purpose)}</select></label><label>Courier<input id="vp-courier" required placeholder="DTDC, Blue Dart, by hand…" /></label>
       <label>Tracking / AWB number<input id="vp-awb" /></label><label>Sent on<input id="vp-sent" type="date" value="${todayIso()}" required /></label>
       <label>For order <small>(optional)</small><select id="vp-po">${opts(d.orders.map((o) => ({ id: o.id, label: o.number })), '', 'None')}</select></label><label>Material <small>(optional)</small><select id="vp-item">${opts(items.map((m) => ({ id: m.item_id, label: `${m.code} · ${m.name}` })), '', 'None / new material')}</select></label>
       <label>Colour or shade <small>(optional)</small><input id="vp-colour" placeholder="Navy, 3 shades" /></label><label>Photo <small>(optional)</small><input id="vp-photo" type="file" accept="image/*" /></label></div>
-      <label>What is in it<input id="vp-desc" required placeholder="e.g. lab dips for navy, shades A, B and C" /></label>
+      ${st.purpose === 'material_sample' ? html`<fieldset class="form"><legend>New material sample</legend><label>Sample name<input id="vp-sname" required placeholder="e.g. Modal jersey 200 GSM" /></label>
+        <label>Type<input id="vp-stype" list="vp-stypes" placeholder="Knit fabric, lace, elastic…" /><datalist id="vp-stypes">${vp.SAMPLE_TYPES.map((x) => html`<option value="${x}"></option>`)}</datalist></label>
+        <div class="grid2"><label>Your price (₹)<input id="vp-sprice" inputmode="decimal" placeholder="e.g. 240" /></label><label>Per<input id="vp-sunit" placeholder="KG, M, PC" /></label></div></fieldset>` : ''}
+      <label>${st.purpose === 'material_sample' ? 'Remarks' : 'What is in it'}<input id="vp-desc" required placeholder="e.g. lab dips for navy, shades A, B and C" /></label>
       <div class="row"><button class="primary" type="submit">Send details</button><button type="button" data-act="vp-open" data-id="">Cancel</button></div></form>` : ''}
     <section class="card">${d.parcels.length ? html`<ul class="app-list">${d.parcels.map((p) => html`<li>
-      <div class="app-row"><b>${vp.PURPOSES[p.purpose]}</b>${chipOf(PCL_STATE, p.status)}</div>
+      <div class="app-row"><b>${p.sample_name ?? vp.PURPOSES[p.purpose]}</b>${chipOf(PCL_STATE, p.status)}</div>${p.sample_name ? html`<small>${[p.sample_type, p.price != null ? `${money(String(p.price))}${p.price_unit ? ' / ' + p.price_unit : ''}` : null].filter(Boolean).join(' · ')}</small>` : ''}
       <small>${p.description}${p.colour ? ' · ' + p.colour : ''}${p.po_number ? ' · ' + p.po_number : ''}${p.item_code ? ' · ' + p.item_code : ''}</small>
       <div class="app-kv"><span class="mono">${p.number}</span><span>${p.courier}${p.tracking_no ? html` · <span class="mono">${p.tracking_no}</span>` : ''} · ${p.sent_on}</span></div>
       ${p.response ? html`<div><small class="muted">Kalyani:</small> ${p.response}</div>` : ''}${p.has_photo ? html`<button class="sm ghost" data-act="vp-photo" data-id="${p.id}">Photo</button>` : ''}</li>`)}</ul>` : html`<p class="empty">No parcels yet.</p>`}</section>${viewer()}`;
@@ -119,6 +122,13 @@ export async function inboxView(): Promise<Raw> {
 
 // ───────────────────────── events ─────────────────────────
 const scrollThread = () => requestAnimationFrame(() => { const t = document.getElementById('vp-thread'); if (t) t.scrollTop = t.scrollHeight; });
+export async function onChange(t: HTMLElement): Promise<boolean> {
+  if (t.id === 'vp-purpose') { st.purpose = (t as HTMLSelectElement).value; await R.render(); return true; }
+  return false;
+}
+/** A sample's picture, shown big (used from the vendor profile too). */
+export async function showSamplePhoto(id: string) { const p = await read((db) => vp.parcelPhoto(db, uid(), id)); show(p.mime, p.data, 'Sample'); await R.render(); }
+export const sampleViewer = () => viewer();
 export async function onClick(t: HTMLElement): Promise<boolean> {
   const b = t.closest('[data-act]') as HTMLElement | null; if (!b) return false;
   const a = b.dataset.act!, id = b.dataset.id ?? '';
@@ -153,7 +163,8 @@ export async function onSubmit(form: string, f?: HTMLElement): Promise<boolean> 
     }
     case 'vp-parcel': {
       let photo; try { photo = await picture('vp-photo'); } catch { return true; }
-      const r = await act('Parcel details sent', (c) => vp.sendParcel(c, { purpose: val('vp-purpose'), courier: val('vp-courier'), trackingNo: val('vp-awb') || undefined, sentOn: val('vp-sent'), description: val('vp-desc'), poId: val('vp-po') || null, itemId: val('vp-item') || null, colour: val('vp-colour') || undefined, photo }));
+      const r = await act('Parcel details sent', (c) => vp.sendParcel(c, { purpose: val('vp-purpose'), courier: val('vp-courier'), trackingNo: val('vp-awb') || undefined, sentOn: val('vp-sent'), description: val('vp-desc'), poId: val('vp-po') || null, itemId: val('vp-item') || null, colour: val('vp-colour') || undefined, photo,
+        ...(st.purpose === 'material_sample' ? { sampleName: val('vp-sname'), sampleType: val('vp-stype'), price: val('vp-sprice'), priceUnit: val('vp-sunit') } : {}) }));
       if (r) { st.open = ''; toast(`${r.number}: we will tell you when it arrives`); await R.render(); } return true;
     }
     case 'vp-msg': {

@@ -88,6 +88,15 @@ describe('vendor app: a vendor sees only its own company', () => {
     expect((await vp.parcelPhoto(w.pool, uid('qcm'), pc.id)).data).toBe(PNG);
     await rejects(vp.parcelPhoto(w.pool, uid('sunrise'), pc.id), 'not found');
   });
+  it('a new material sample has a name, type, picture and price; the company can also record one handed over', async () => {
+    await rejects(w.as('sunrise', (c) => vp.sendParcel(c, { purpose: 'material_sample', courier: 'DTDC', sentOn: '2026-11-04', description: 'new jersey' })), 'name');
+    await w.as('sunrise', (c) => vp.sendParcel(c, { purpose: 'material_sample', courier: 'DTDC', sentOn: '2026-11-04', description: 'MOQ 300 kg', sampleName: 'Modal jersey', sampleType: 'Knit fabric', price: '385', priceUnit: 'kg', photo: { mime: 'image/png', dataBase64: PNG } }));
+    const r = await w.as('buy', (c) => vp.recordSample(c, { partnerId: sunrise, sampleName: 'Picot elastic', price: '3.1', priceUnit: 'M', remarks: 'at the visit' }));
+    expect(r.status).toBe('received');
+    await rejects(w.as('sunrise', (c) => vp.recordSample(c, { partnerId: sunrise, sampleName: 'x' })), 'vendor.inbox');
+    const mine = (await vp.listParcels(w.pool, uid('sunrise'))).filter((p) => p.sample_name);
+    expect(mine.map((p) => [p.sample_name, p.price, p.price_unit])).toEqual([['Picot elastic', 3.1, 'M'], ['Modal jersey', 385, 'KG']]);
+  });
   it('chats with the company; the assistant answers simple questions from the vendor\'s own data', async () => {
     const a = await w.as('sunrise', (c) => vp.postMessage(c, { body: 'pending orders?' }));
     expect(a.answered).toBe(true);

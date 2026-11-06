@@ -420,6 +420,11 @@ form.form textarea, .form textarea { width: 100%; font: inherit; padding: 8px 10
 .ptabs { flex-wrap: wrap; margin-top: 12px; } .ptabs small { opacity: .75; }
 fieldset.chks { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; } fieldset.chks legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
 .ok-t { color: var(--ok, #2e7d4f); }
+.sample-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin-top: 10px; }
+.sample-card { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--surface); display: flex; flex-direction: column; }
+.sample-pic { height: 150px; border: 0; padding: 0; background: var(--surface-2); cursor: zoom-in; display: block; width: 100%; } .sample-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.sample-pic.none { display: grid; place-items: center; color: var(--muted); font-size: 12px; cursor: default; }
+.sample-body { padding: 10px 12px; display: grid; gap: 4px; } .sample-price { font-size: 15px; }
 /* warehouse master */
 .wh-rows { display: grid; gap: 10px; margin-top: 12px; }
 .wh-row { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--surface-2); }
