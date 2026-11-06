@@ -228,7 +228,7 @@ export async function createSite(ctx: Ctx, i: { entityId: string; code: string; 
 export async function createLocation(ctx: Ctx, i: { siteId: string; code: string; name: string; kind: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'location.configure', { siteId: i.siteId }).catch(async () =>
     assertCan(ctx.db, ctx.actor.id, 'org.create'));
-  const r = await ctx.db.query(`INSERT INTO location(site_id, code, name, kind) VALUES ($1,$2,$3,$4) RETURNING *`, [i.siteId, i.code, i.name, i.kind]);
+  const r = await ctx.db.query(`INSERT INTO location(site_id, code, name, kind, level) VALUES ($1,$2,$3,$4,$5) RETURNING *`, [i.siteId, i.code, i.name, i.kind, i.kind === 'STORE' ? 'WAREHOUSE' : null]);
   await audit(ctx, { action: 'org.location.create', entityType: 'location', entityId: r.rows[0].id, after: r.rows[0] });
   return r.rows[0];
 }

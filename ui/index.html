@@ -415,6 +415,16 @@ button.sm { padding: 2px 8px; font-size: 12px; }
 form.form textarea, .form textarea { width: 100%; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); color: var(--fg); }
 .note.bad-t ul { margin: 6px 0 0 18px; padding: 0; }
 
+/* warehouse master */
+.wh-rows { display: grid; gap: 10px; margin-top: 12px; }
+.wh-row { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--surface-2); }
+.wh-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wh-tools { display: inline-flex; gap: 6px; align-items: center; margin-left: auto; flex-wrap: wrap; } .wh-tools input[type=number] { width: 56px; padding: 4px 6px; }
+.wh-racks { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; margin-top: 8px; }
+.wh-rack { background: var(--surface); border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px; }
+.wh-shelves { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.wh-shelf { position: relative; min-width: 34px; padding: 4px 6px; text-align: center; border-radius: 6px; border: 1px solid var(--line); background: var(--accent-soft); color: var(--accent); font: 600 11px var(--f-mono, monospace); }
+.wh-shelf.off { opacity: .45; } .wh-shelf i { position: absolute; top: -6px; right: -6px; background: var(--accent); color: var(--accent-fg); font-style: normal; border-radius: 8px; font-size: 9px; padding: 0 4px; }
 /* vendor app: shown as a phone app */
 body.phone-mode { background: var(--surface-2); }
 body.phone-mode .ag-fab, body.phone-mode .ag-panel { display: none !important; }

@@ -38,7 +38,7 @@ export async function defer(ctx: Ctx & { applyingChange?: boolean }, command: st
   await audit(ctx, { action: 'change.request', entityType: o.entityType, entityId: o.entityId ?? null, after: { command, summary: o.summary, request: Number(r.number) } });
   return { pending: true, changeId: r.id, number: Number(r.number), summary: o.summary, message: `Sent to the owner for approval (request ${r.number})` };
 }
-const TABLES: Record<string, string> = { item: 'item', partner: 'partner', rate: 'rate', bom: 'bom', product_style: 'product_style', material_type: 'material_type', brand: 'brand', product_category: 'product_category', colour: 'colour', partner_address: 'partner_address', partner_contact: 'partner_contact', sku: 'sku' };
+const TABLES: Record<string, string> = { item: 'item', partner: 'partner', rate: 'rate', bom: 'bom', product_style: 'product_style', material_type: 'material_type', brand: 'brand', product_category: 'product_category', colour: 'colour', partner_address: 'partner_address', partner_contact: 'partner_contact', sku: 'sku', location: 'location' };
 const tableOf = (t: string) => { const x = TABLES[t]; if (!x) throw badRequest(`Unknown master ${t}`); return x; };
 
 /** The owner approves a request: the stored command runs now, as the person who asked. If it fails, nothing changes and the request stays. */
