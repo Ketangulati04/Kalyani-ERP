@@ -141,3 +141,51 @@ export async function stockLevels(db: Db, userId: string) {
 export const addColours = govern('item.colours', addColoursNow, async (ctx: Ctx, i: { itemId: string; colours: string[] }): Promise<Meta> => ({ entityType: 'item', entityId: i.itemId, summary: `Split ${await label(ctx.db, 'item', i.itemId)} into colours ${i.colours.join(', ')}` }));
 export const attachColour = govern('item.attach_colour', attachColourNow, async (ctx: Ctx, i: { itemId: string; baseId: string; colour: string }): Promise<Meta> => ({ entityType: 'item', entityId: i.itemId, summary: `Make ${await label(ctx.db, 'item', i.itemId)} the ${i.colour} colour of ${await label(ctx.db, 'item', i.baseId)}` }));
 export const setStockLevels = govern('item.levels', setStockLevelsNow, async (ctx: Ctx, i: { itemId: string; expectedVersion: number; minStock?: string | null; reorderLevel?: string | null; reorderQty?: string | null }): Promise<Meta> => ({ entityType: 'item', entityId: i.itemId, summary: `Stock levels of ${await label(ctx.db, 'item', i.itemId)}: MSL ${i.minStock || '–'}, reorder at ${i.reorderLevel || '–'}, qty ${i.reorderQty || '–'}`, when: (await ctx.db.query('SELECT status FROM item WHERE id=$1', [i.itemId])).rows[0]?.status !== 'draft' }));
+
+// ── MSL for a whole material type, and for finished goods ──
+const sumSql = (where: string) => `COALESCE((SELECT sum(s.qty) FROM stock_ledger s JOIN item x ON x.id=s.item_id WHERE ${where} AND s.status='ACCEPTED'),0)::float AS stock,
+  COALESCE((SELECT sum(s.qty) FROM stock_ledger s JOIN item x ON x.id=s.item_id WHERE ${where} AND s.status='HOLD'),0)::float AS hold,
+  COALESCE((SELECT sum(l.qty - l.received_qty) FROM po_line l JOIN purchase_order p ON p.id=l.po_id JOIN item x ON x.id=l.item_id WHERE ${where} AND p.status IN ('approved','released','acknowledged','partial_receipt')),0)::float AS on_order`;
+const levelRow = (y: Row) => {
+  const status = statusOf(y.stock, y.on_order + y.hold, y.msl, y.rl);
+  return { ...y, status, buy: status === 'below_msl' || status === 'reorder' ? suggest(y, y.stock, y.on_order + y.hold, null) : null };
+};
+
+/** Each material type: all its materials and their colours added up, against the type's own MSL and reorder level. */
+export async function typeLevels(db: Db, userId: string) {
+  if (!(await can(db, userId, 'item.view', ANY))) return null;
+  const rows = (await db.query(`SELECT t.id, t.code, t.name, t.kind, t.default_unit AS unit, t.min_stock::float AS msl, t.reorder_level::float AS rl, t.reorder_qty::float AS rq,
+      (SELECT count(*) FROM item i WHERE i.material_type_id=t.id AND i.colour_code IS NULL)::int AS n_materials, (SELECT count(*) FROM item i WHERE i.material_type_id=t.id AND i.colour_code IS NOT NULL)::int AS n_colours,
+      ${sumSql('x.material_type_id=t.id')}
+    FROM material_type t WHERE t.kind <> 'FG' AND t.status='active' ORDER BY t.kind, t.name`)).rows as Row[];
+  return rows.map(levelRow);
+}
+async function setTypeLevelsNow(ctx: Ctx, i: { typeId: string; minStock?: string | null; reorderLevel?: string | null; reorderQty?: string | null }) {
+  await assertCan(ctx.db, ctx.actor.id, 'mtype.manage', ANY);
+  const t = (await ctx.db.query('SELECT * FROM material_type WHERE id=$1 FOR UPDATE', [i.typeId])).rows[0]; if (!t) throw notFound('Material type');
+  const v = (x: string | null | undefined, what: string, pos = false) => { const s = (x ?? '').trim(); if (!s) return null; if (!LEVEL.test(s) || (pos && Number(s) <= 0)) throw badRequest(`${what}: ${pos ? 'above zero' : 'zero or more'}, up to 4 decimals`); return s; };
+  const min = v(i.minStock, 'MSL'), rl = v(i.reorderLevel, 'Reorder level'), rq = v(i.reorderQty, 'Reorder quantity', true);
+  if (min != null && rl != null && Number(rl) < Number(min)) throw badRequest(`The reorder level (${rl}) is below the MSL (${min})`);
+  const r = (await ctx.db.query('UPDATE material_type SET min_stock=$2, reorder_level=$3, reorder_qty=$4 WHERE id=$1 RETURNING *', [t.id, min, rl, rq])).rows[0];
+  await audit(ctx, { action: 'mtype.levels', entityType: 'material_type', entityId: t.id, before: { msl: t.min_stock, reorder: t.reorder_level, qty: t.reorder_qty }, after: { msl: min, reorder: rl, qty: rq } });
+  return r;
+}
+export const setTypeLevels = govern('mtype.levels', setTypeLevelsNow, async (ctx: Ctx, i: { typeId: string; minStock?: string | null; reorderLevel?: string | null; reorderQty?: string | null }): Promise<Meta> =>
+  ({ entityType: 'material_type', entityId: i.typeId, summary: `Stock levels of type ${await label(ctx.db, 'material_type', i.typeId)}: MSL ${i.minStock || '–'}, reorder at ${i.reorderLevel || '–'}, qty ${i.reorderQty || '–'}` }));
+
+/** Finished goods: every SKU of every article with its own MSL, and each article's SKUs added up. "Coming" = still to finish on open production orders. */
+export async function fgLevels(db: Db, userId: string) {
+  if (!(await can(db, userId, 'item.view', ANY))) return null;
+  const rows = (await db.query(`SELECT i.id, i.code, i.name, i.stock_unit AS unit, i.version, i.status AS item_status, i.min_stock::float AS msl, i.reorder_level::float AS rl, i.reorder_qty::float AS rq,
+      s.id AS style_id, s.code AS style_code, s.name AS style_name, k.size, k.colour_code AS colour,
+      COALESCE((SELECT sum(qty) FROM stock_ledger l WHERE l.item_id=i.id AND l.status='ACCEPTED'),0)::float AS stock,
+      COALESCE((SELECT sum(qty) FROM stock_ledger l WHERE l.item_id=i.id AND l.status='HOLD'),0)::float AS hold, 0::float AS on_order
+    FROM sku k JOIN item i ON i.id=k.item_id JOIN product_style s ON s.id=k.style_id ORDER BY s.code, k.colour_code, k.size`)).rows as Row[];
+  const styles = new Map<string, Row[]>(); for (const r of rows) styles.set(r.style_id, [...(styles.get(r.style_id) ?? []), levelRow(r)]);
+  return [...styles.values()].map((skus) => {
+    const add = (k: string) => skus.reduce((a, x) => a + (x[k] ?? 0), 0);
+    const has = (k: string) => skus.some((x) => x[k] != null);
+    const total = levelRow({ stock: add('stock'), hold: add('hold'), on_order: 0, msl: has('msl') ? add('msl') : null, rl: has('rl') ? add('rl') : null, rq: has('rq') ? add('rq') : null });
+    return { style_id: skus[0].style_id, code: skus[0].style_code, name: skus[0].style_name, unit: skus[0].unit, ...total, skus };
+  });
+}

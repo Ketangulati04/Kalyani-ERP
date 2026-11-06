@@ -8,7 +8,8 @@ import { seedArticles } from './catalog-demo.js';
 const A = md.parseAttrs;
 /** unit is the BOM (stock) unit; buy = [purchase unit, BOM units in one]; alt = [alternate unit, alternate units in one BOM unit]; pack = purchase units per pack. */
 export const TYPES: { code: string; name: string; kind: string; unit: string; tracking: string; prefix: string; attrs: string; buy?: [string, number]; alt?: [string, number]; pack?: number }[] = [
-  { code: 'KNIT', name: 'Knit fabric', kind: 'FABRIC', unit: 'M', tracking: 'ROLL', prefix: 'FAB', attrs: 'Width|number|cm|required\nGSM|number||required\nComposition|text', buy: ['KG', 3.5], alt: ['YD', 1.0936] },
+  { code: 'KNITKG', name: 'Knit fabric', kind: 'FABRIC', unit: 'KG', tracking: 'ROLL', prefix: 'KNT', attrs: 'Width|number|cm|required\nGSM|number||required\nComposition|text', buy: ['KG', 1], alt: ['M', 0] },
+  { code: 'KNIT', name: 'Knit fabric (older, kept in metres)', kind: 'FABRIC', unit: 'M', tracking: 'ROLL', prefix: 'FAB', attrs: 'Width|number|cm|required\nGSM|number||required\nComposition|text', buy: ['KG', 3.5], alt: ['YD', 1.0936] },
   { code: 'WOVEN', name: 'Woven fabric', kind: 'FABRIC', unit: 'M', tracking: 'ROLL', prefix: 'WVN', attrs: 'Width|number|cm|required\nGSM|number\nWeave|text', alt: ['YD', 1.0936] },
   { code: 'ELASTIC', name: 'Elastic and tapes', kind: 'TRIM', unit: 'M', tracking: 'LOT', prefix: 'TRM', attrs: 'Width|number|mm|required\nColour|text', buy: ['ROLL', 50] },
   { code: 'THREAD', name: 'Thread', kind: 'TRIM', unit: 'KG', tracking: 'LOT', prefix: 'THR', attrs: 'Count|text|required\nColour|text', buy: ['CONE', 0.25], pack: 12 },
@@ -26,7 +27,7 @@ export async function seedMastersDemo(w: World) {
   for (const [code, name, precision] of [['ROLL', 'Roll', 0], ['BOX', 'Box', 0], ['CONE', 'Cone', 0], ['PKT', 'Packet', 0], ['DOZ', 'Dozen', 3], ['PAIR', 'Pair', 0], ['YD', 'Yard', 3]] as const)
     await w.as('md', (c) => admin.createUnit(c, { code, name, precision }));
   for (const x of TYPES) t[x.code] = (await w.as('md', (c) => md.createMaterialType(c, { code: x.code, name: x.name, kind: x.kind, defaultUnit: x.unit, tracking: x.tracking, prefix: x.prefix, attrs: A(x.attrs),
-    purchaseUnit: x.buy?.[0] ?? (x.pack ? x.unit : null), purchaseFactor: x.buy?.[1] ?? (x.pack ? 1 : null), altUnit: x.alt?.[0] ?? null, altFactor: x.alt?.[1] ?? null, purchasePack: x.pack ?? null }))).id;
+    purchaseUnit: x.buy?.[0] ?? (x.pack ? x.unit : null), purchaseFactor: x.buy?.[1] ?? (x.pack ? 1 : null), altUnit: x.alt?.[0] ?? null, altFactor: x.alt?.[1] || null, purchasePack: x.pack ?? null }))).id;
 
   // The two original items get a type.
   for (const [id, code] of [[w.items.fabric, 'KNIT'], [w.items.trim, 'ELASTIC']] as const) {
@@ -53,6 +54,8 @@ export async function seedMastersDemo(w: World) {
   const ctn = await mat('CARTON', 'Export carton 60x40x40', { hsnCode: '4819', gstRate: '12', reorderLevel: '200', attributes: { size: '60x40x40 cm' } });
   await mat('KNIT', 'Single jersey 150 GSM, navy', { hsnCode: '6006', gstRate: '5', attributes: { width: 160, gsm: 150 } }, false); // still a draft
 
+  await mat('KNITKG', 'Cotton lycra jersey 200 GSM, white', { hsnCode: '6006', gstRate: '5', attributes: { width: 180, gsm: 200, composition: '92% cotton, 8% lycra' } });
+  await mat('KNITKG', 'Interlock 240 GSM, grey melange', { hsnCode: '6006', gstRate: '5', attributes: { width: 170, gsm: 240, composition: '100% cotton' } });
   const wbox = await mat('CARTON', 'Retail box 3-pack', { hsnCode: '4819', gstRate: '12', reorderLevel: '300', attributes: { size: '22x16x6 cm' } });
 
   // Vendors: created by the buyer, bank verified by finance, approved by commercial

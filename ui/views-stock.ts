@@ -8,11 +8,48 @@ import { can } from '../src/core/permissions.js';
 
 const ANY = { anySite: true } as const;
 type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-const st = { lvl: '' as string, q: '', wh: '', shelf: '', find: '' };
+const st = { lvl: '' as string, q: '', wh: '', shelf: '', find: '', open: new Set<string>() };
 const TONE: Record<string, [string, string]> = { below_msl: ['bad', 'Below MSL'], reorder: ['warn', 'Reorder'], ok: ['ok', 'OK'], unset: ['neutral', 'No levels'] };
 const chip = (s: string) => html`<span class="chip ${TONE[s][0]}">${TONE[s][1]}</span>`;
 
 // ───────────── MSL ─────────────
+const tiles = (n: (s: string) => number) => html`<section class="card crm-sum">${(['below_msl', 'reorder', 'ok', 'unset'] as const).map((s) => html`<button class="crm-k tile-btn ${st.lvl === s ? 'on' : ''}" data-act="sm-lvl" data-id="${st.lvl === s ? '' : s}"><span>${TONE[s][1]}</span><b class="${s === 'below_msl' && n(s) ? 'bad-t' : s === 'reorder' && n(s) ? 'warn-t' : ''}">${n(s)}</b></button>`)}</section>`;
+const levelBox = (edit: boolean, key: string, k: string, v: number | null, what: string) => edit ? html`<input class="nm" data-lvx="${key}|${k}" value="${v ?? ''}" inputmode="decimal" aria-label="${k} ${esc(what)}" />` : html`${v ?? '–'}`;
+const searchBox = (ph: string) => html`<div class="row"><input id="sm-q" type="search" placeholder="${ph}" value="${st.q}" style="flex:1;min-width:180px" aria-label="Search" />${st.lvl ? html`<button class="sm" data-act="sm-lvl" data-id="">Show all</button>` : ''}</div>`;
+const collect = () => { const m = new Map<string, Record<string, string>>(); document.querySelectorAll('input[data-lvx]').forEach((e) => { const x = e as HTMLInputElement; const [id, k] = x.dataset.lvx!.split('|'); m.set(id, { ...(m.get(id) ?? {}), [k]: x.value.trim() }); }); return m; };
+const same = (a: string, n: number | null) => (a === '' ? n == null : n != null && Number(a) === n);
+
+/** Material type MSL: all materials of a type and their colours added up. */
+export async function mslTypeView(): Promise<Raw> {
+  const d = await read(async (db) => ({ rows: await lv.typeLevels(db, uid()), edit: await can(db, uid(), 'mtype.manage', ANY) }));
+  if (!d.rows) return denied('Material type MSL', 'Minimum stock by type.', 'Your role cannot see stock levels.');
+  const q = st.q.toLowerCase();
+  const rows = (d.rows as Row[]).filter((r) => (!q || `${r.code} ${r.name}`.toLowerCase().includes(q)) && (!st.lvl || r.status === st.lvl));
+  return html`${head('Material type MSL', 'One level for a whole material type: every material of the type and all their colours added up, e.g. all knit fabric together. Use it to watch the total; set levels for single materials and colours on the colour-wise tab.', d.edit ? html`<button class="primary" data-act="sm-type-save">Save levels</button>` : undefined)}
+    ${tiles((s) => (d.rows as Row[]).filter((r) => r.status === s).length)}
+    <section class="card">${searchBox('Type code or name')}<div class="scroll"><table class="mini"><thead><tr><th>Material type</th><th class="r">Materials</th><th class="r">Stock</th><th class="r">Coming</th><th>MSL</th><th>Reorder at</th><th>Reorder qty</th><th>Level</th><th class="r">Buy</th></tr></thead>
+    <tbody>${rows.map((r) => html`<tr><td><b>${r.name}</b><br><small class="mono">${r.code} · ${r.kind.toLowerCase()}</small></td><td class="r">${r.n_materials}${r.n_colours ? html`<br><small>${r.n_colours} colours</small>` : ''}</td>
+      <td class="r">${qty(String(r.stock))} ${r.unit}</td><td class="r">${qty(String(r.on_order + r.hold))}</td><td>${levelBox(d.edit, r.id, 'msl', r.msl, r.name)}</td><td>${levelBox(d.edit, r.id, 'rl', r.rl, r.name)}</td><td>${levelBox(d.edit, r.id, 'rq', r.rq, r.name)}</td>
+      <td>${chip(r.status)}</td><td class="r">${r.buy ? html`<b>${qty(String(r.buy))}</b>` : '–'}</td></tr>`)}</tbody></table></div>${rows.length ? '' : html`<p class="empty">Nothing matches.</p>`}</section>`;
+}
+
+/** Finished goods MSL: each article with its SKUs (size and colour), stock against each SKU's MSL. */
+export async function mslFgView(): Promise<Raw> {
+  const d = await read(async (db) => ({ rows: await lv.fgLevels(db, uid()), edit: await can(db, uid(), 'item.edit', ANY) }));
+  if (!d.rows) return denied('Finished goods MSL', 'Minimum stock of finished goods.', 'Your role cannot see stock levels.');
+  const q = st.q.toLowerCase();
+  const all = d.rows as Row[]; const skus = all.flatMap((a) => a.skus as Row[]);
+  const rows = all.filter((a) => (!q || `${a.code} ${a.name}`.toLowerCase().includes(q) || (a.skus as Row[]).some((k) => k.code.toLowerCase().includes(q))) && (!st.lvl || a.status === st.lvl || (a.skus as Row[]).some((k) => k.status === st.lvl)));
+  const sku = (k: Row) => html`<tr class="sub-row"><td><span class="muted">↳</span> <b class="mono">${k.code}</b><br><small>${k.colour} · ${k.size}</small></td><td class="r">${qty(String(k.stock))}</td><td class="r">${qty(String(k.hold))}</td>
+    <td>${levelBox(d.edit, k.id, 'msl', k.msl, k.code)}</td><td>${levelBox(d.edit, k.id, 'rl', k.rl, k.code)}</td><td>${levelBox(d.edit, k.id, 'rq', k.rq, k.code)}</td><td>${chip(k.status)}</td><td class="r">${k.buy ? html`<b>${qty(String(k.buy))}</b>` : '–'}</td></tr>`;
+  return html`${head('Finished goods MSL', 'Each article and its SKUs (colour and size): stock that passed quality, what is still on quality hold, the MSL, the level to plan more production at, and how much to make then. The article line adds up its SKUs. Click an article to see its SKUs.', d.edit ? html`<button class="primary" data-act="sm-fg-save">Save levels</button>` : undefined)}
+    ${tiles((s) => skus.filter((k) => k.status === s).length)}
+    <section class="card">${searchBox('Article or SKU code')}<div class="scroll"><table class="mini"><thead><tr><th>Article / SKU</th><th class="r">Stock (PC)</th><th class="r">On QC hold</th><th>MSL</th><th>Make at</th><th>Make qty</th><th>Level</th><th class="r">Make</th></tr></thead>
+    <tbody>${rows.map((a) => { const o = st.open.has(a.style_id) || !!q || !!st.lvl; return html`<tr class="pick" data-act="sm-fg-open" data-id="${a.style_id}" tabindex="0"><td>${o ? '▾' : '▸'} <b class="mono">${a.code}</b> ${a.name}<br><small>${(a.skus as Row[]).length} SKUs</small></td>
+      <td class="r"><b>${qty(String(a.stock))}</b></td><td class="r">${qty(String(a.hold))}</td><td class="r">${a.msl ?? '–'}</td><td class="r">${a.rl ?? '–'}</td><td class="r">${a.rq ?? '–'}</td><td>${chip(a.status)}</td><td class="r">${a.buy ? qty(String(a.buy)) : '–'}</td></tr>
+      ${o ? (a.skus as Row[]).filter((k) => !st.lvl || k.status === st.lvl || a.status === st.lvl).map(sku) : ''}`; })}</tbody></table></div>${rows.length ? '' : html`<p class="empty">Nothing matches.</p>`}</section>`;
+}
+
 export async function mslView(): Promise<Raw> {
   const d = await read(async (db) => ({ levels: await lv.stockLevels(db, uid()), edit: await can(db, uid(), 'item.edit', ANY) }));
   if (!d.levels) return denied('MSL', 'Minimum stock.', 'Your role cannot see stock levels.');
@@ -26,9 +63,9 @@ export async function mslView(): Promise<Raw> {
   const line = (r: L | C, sub: boolean) => html`<tr class="${sub ? 'sub-row' : ''}"><td>${sub ? html`<span class="muted">↳</span> ` : ''}<b class="mono">${r.code}</b><br><small>${r.name}${'base' in r && r.base ? ' · all colours' : ''}</small></td>
     <td class="r">${qty(String(r.stock))} ${r.unit}</td><td class="r">${qty(String(r.on_order + r.hold))}</td><td>${box(r, 'msl', r.msl)}</td><td>${box(r, 'rl', r.reorder_level)}</td><td>${box(r, 'rq', r.reorder_qty)}</td>
     <td>${chip(r.status)}</td><td class="r">${r.buy ? html`<b>${qty(String(r.buy))}</b>` : '–'}</td></tr>`;
-  return html`${head('MSL · minimum stock', 'For every material: stock that passed quality, what is coming (on order or on quality hold), the MSL (never go below it), the reorder level (buy when stock plus coming falls to it) and how much to buy then. A material split into colours is checked on all its colours added up and on each colour.',
+  return html`${head('Colour-wise material MSL', 'Each material and each of its colours: stock that passed quality, what is coming (on order or on quality hold), the MSL (never go below it), the reorder level (buy when stock plus coming falls to it) and how much to buy then. A material split into colours is checked on all its colours added up and on each colour.',
     d.edit ? html`<button class="primary" data-act="sm-lv-save">Save levels</button>` : undefined)}
-    <section class="card crm-sum">${(['below_msl', 'reorder', 'ok', 'unset'] as const).map((s) => html`<button class="crm-k tile-btn ${st.lvl === s ? 'on' : ''}" data-act="sm-lvl" data-id="${st.lvl === s ? '' : s}"><span>${TONE[s][1]}</span><b class="${s === 'below_msl' && n(s) ? 'bad-t' : s === 'reorder' && n(s) ? 'warn-t' : ''}">${n(s)}</b></button>`)}</section>
+    ${tiles(n)}
     <section class="card"><div class="row"><input id="sm-q" type="search" placeholder="Material code or name" value="${st.q}" style="flex:1;min-width:180px" aria-label="Search materials" />${st.lvl ? html`<button class="sm" data-act="sm-lvl" data-id="">Show all</button>` : ''}</div>
     <div class="scroll"><table class="mini"><thead><tr><th>Material</th><th class="r">Stock</th><th class="r">Coming</th><th>MSL</th><th>Reorder at</th><th>Reorder qty</th><th>Level</th><th class="r">Buy</th></tr></thead>
     <tbody>${show.map((x) => html`${line(x, false)}${x.colours.map((c) => line(c, true))}`)}</tbody></table></div>${show.length ? '' : html`<p class="empty">Nothing matches.</p>`}</section>`;
@@ -91,6 +128,23 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
         }
         return last;
       });
+      return true;
+    }
+    case 'sm-fg-open': if (st.open.has(id)) st.open.delete(id); else st.open.add(id); await R.render(); return true;
+    case 'sm-type-save': {
+      const vals = collect();
+      await act('Stock levels saved', async (c) => { let last: unknown; for (const [tid, x] of vals) {
+        const cur = (await c.db.query('SELECT min_stock::float AS msl, reorder_level::float AS rl, reorder_qty::float AS rq FROM material_type WHERE id=$1', [tid])).rows[0];
+        if (same(x.msl, cur.msl) && same(x.rl, cur.rl) && same(x.rq, cur.rq)) continue;
+        last = await lv.setTypeLevels(c, { typeId: tid, minStock: x.msl, reorderLevel: x.rl, reorderQty: x.rq }); } return last; });
+      return true;
+    }
+    case 'sm-fg-save': {
+      const vals = collect();
+      await act('Stock levels saved', async (c) => { let last: unknown; for (const [iid, x] of vals) {
+        const cur = (await c.db.query('SELECT version, min_stock::float AS msl, reorder_level::float AS rl, reorder_qty::float AS rq FROM item WHERE id=$1', [iid])).rows[0];
+        if (same(x.msl, cur.msl) && same(x.rl, cur.rl) && same(x.rq, cur.rq)) continue;
+        last = await lv.setStockLevels(c, { itemId: iid, expectedVersion: cur.version, minStock: x.msl, reorderLevel: x.rl, reorderQty: x.rq }); } return last; });
       return true;
     }
     case 'sm-add': { const n = Number((document.getElementById(`wh-n-${id}`) as HTMLInputElement).value); await act('Added', (c) => wh.addPlaces(c, { parentId: id, count: n })); return true; }

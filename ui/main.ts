@@ -50,7 +50,9 @@ const GROUPS: { title: string; key: 'vendor' | 'stock' | 'control' | 'reports' |
     { id: 'owner', label: 'Owner desk', hint: 'Every process on one page' },
     { id: 'escalations', label: 'Urgent approvals', hint: 'Escalate and follow' } ] },
   { title: 'Stock management', key: 'stock', items: [
-    { id: 'msl', label: 'MSL', hint: 'Minimum stock, reorder level and quantity' },
+    { id: 'mslfg', label: 'Finished goods MSL', hint: 'Minimum stock of each article and SKU' },
+    { id: 'msltype', label: 'Material type MSL', hint: 'Minimum stock of a whole material type' },
+    { id: 'msl', label: 'Colour-wise material MSL', hint: 'Minimum stock of each material and colour' },
     { id: 'storage', label: 'Warehouse management', hint: 'Rows, racks, shelves and what is on them' } ] },
   { title: 'Reports', key: 'reports', items: [
     { id: 'reports', label: 'Reports', hint: 'Figures and exports' } ] },
@@ -191,19 +193,24 @@ async function qualityView(): Promise<Raw> {
   const pend = d.filter((i) => !['accepted', 'rejected'].includes(i.status));
   const panel = !sel ? html`<p class="empty">Select an inspection to act on it.</p>` : await (async () => {
     const full = (await read((db) => db.query('SELECT * FROM qc_inspection WHERE id=$1', [sel.id]))).rows[0];
+    const need = await read((db) => qc.rollNeeds(db, sel.item_id));
     const held = qSub(sel.qty, qAdd(sel.accepted_qty, sel.rejected_qty));
+    const u = String(sel.unit ?? 'M').toLowerCase(); const roll = sel.roll as null | { width_cm: number; gsm: number; metres: number | null; metres_per_kg: number; kg: number | null };
     return html`
       <div class="dh"><h2 class="mono">${sel.label}</h2>${chip(sel.status)}</div>
-      ${kv('Item', sel.item_code)}${kv('Received', `${qty(sel.qty)} m`)}${kv('Still on hold', `${qty(held)} m`)}${kv('Released', `${qty(sel.accepted_qty)} m`)}${kv('Rejected', `${qty(sel.rejected_qty)} m`)}
+      ${kv('Item', sel.item_code)}${kv('Received', `${qty(sel.qty)} ${u}`)}${kv('Still on hold', `${qty(held)} ${u}`)}${kv('Released', `${qty(sel.accepted_qty)} ${u}`)}${kv('Rejected', `${qty(sel.rejected_qty)} ${u}`)}
+      ${roll ? html`${kv('Measured width', `${roll.width_cm} cm`)}${kv('Measured GSM', String(roll.gsm))}${kv(need?.unit === 'KG' ? 'Length (worked out)' : 'Weight (worked out)', need?.unit === 'KG' || u === 'kg' ? `${qty(String(roll.metres))} m · ${roll.metres_per_kg} m per kg` : `${qty(String(roll.kg))} kg`)}` : need ? html`<p class="note">Kept in ${need.unit}, shown in ${need.alt}: measure this roll's width and GSM to work out its ${need.alt === 'M' ? 'metres' : 'weight'}.</p>` : ''}
       ${sel.status === 'pending' ? html`<button class="primary" data-act="qc-start">Start inspection</button>` : ''}
       ${sel.status === 'inspecting' ? html`<form class="form" data-form="qc-submit"><h3>Record result</h3>
-        <label>Sample inspected (m)<input id="q-sample" inputmode="decimal" value="20" /></label>
-        <label>Recommend accept (m)<input id="q-ra" inputmode="decimal" value="${qty(held).replace(/,/g, '')}" /></label>
-        <label>Recommend reject (m)<input id="q-rr" inputmode="decimal" value="0" /></label>
+        ${need ? html`<div class="grid2"><label>Roll width (cm)<input id="q-width" inputmode="decimal" required placeholder="e.g. 178" /></label><label>GSM<input id="q-gsm" inputmode="decimal" required placeholder="e.g. 205" /></label></div>
+          <p class="note" id="q-metres" data-qty="${sel.qty}" data-unit="${need.unit}">Metres = weight in kg × 1000 ÷ (GSM × width in metres)</p>` : ''}
+        <label>Sample inspected (${u})<input id="q-sample" inputmode="decimal" value="${u === 'kg' ? '2' : '20'}" /></label>
+        <label>Recommend accept (${u})<input id="q-ra" inputmode="decimal" value="${qty(held).replace(/,/g, '')}" /></label>
+        <label>Recommend reject (${u})<input id="q-rr" inputmode="decimal" value="0" /></label>
         <p class="note">An inspector recommends. Only quality authority can release.</p><button class="primary" type="submit">Submit recommendation</button></form>` : ''}
       ${['submitted', 'held', 'partial'].includes(sel.status) ? html`<form class="form" data-form="qc-disp"><h3>Disposition</h3>
-        <label>Release as usable (m)<input id="d-acc" inputmode="decimal" value="${qty(full.recommend_accept ?? held).replace(/,/g, '')}" /></label>
-        <label>Reject (m)<input id="d-rej" inputmode="decimal" value="${qty(full.recommend_reject ?? '0').replace(/,/g, '')}" /></label>
+        <label>Release as usable (${u})<input id="d-acc" inputmode="decimal" value="${qty(full.recommend_accept ?? held).replace(/,/g, '')}" /></label>
+        <label>Reject (${u})<input id="d-rej" inputmode="decimal" value="${qty(full.recommend_reject ?? '0').replace(/,/g, '')}" /></label>
         <p class="note">Released + rejected can never exceed what is still on hold.</p><button class="primary" type="submit">Record disposition</button></form>` : ''}
       ${['accepted', 'rejected'].includes(sel.status) ? html`<p class="note">Closed. A later reinspection would create a new linked result and never erase this one.</p>` : ''}`;
   })();
@@ -211,8 +218,8 @@ async function qualityView(): Promise<Raw> {
   ${head('Quality', 'Inspectors recommend, quality managers decide. Held stock cannot be allocated.')}
   <section class="split">
     <div class="card flush"><div class="tablewrap"><table>
-      <thead><tr><th>Roll</th><th>Item</th><th class="r">Metres</th><th>Status</th></tr></thead>
-      <tbody>${d.length ? [...pend, ...d.filter((i) => !pend.includes(i))].map((i) => html`<tr class="pick ${i.id === S.inspId ? 'on' : ''}" data-pick-qc="${i.id}" tabindex="0"><td class="mono">${i.label}</td><td class="mono">${i.item_code}</td><td class="r num">${qty(i.qty)}</td><td>${chip(i.status)}</td></tr>`) : html`<tr><td colspan="4" class="empty">Nothing to inspect yet. Post a receipt first.</td></tr>`}</tbody>
+      <thead><tr><th>Roll</th><th>Item</th><th class="r">Quantity</th><th>Status</th></tr></thead>
+      <tbody>${d.length ? [...pend, ...d.filter((i) => !pend.includes(i))].map((i) => html`<tr class="pick ${i.id === S.inspId ? 'on' : ''}" data-pick-qc="${i.id}" tabindex="0"><td class="mono">${i.label}</td><td class="mono">${i.item_code}</td><td class="r num">${qty(i.qty)} ${String(i.unit).toLowerCase()}${i.roll?.metres && i.unit === 'KG' ? html`<br><small>${qty(String(i.roll.metres))} m</small>` : ''}</td><td>${chip(i.status)}</td></tr>`) : html`<tr><td colspan="4" class="empty">Nothing to inspect yet. Post a receipt first.</td></tr>`}</tbody>
     </table></div></div>
     <aside class="card detail">${panel}</aside>
   </section>`;
@@ -250,7 +257,7 @@ async function stockView(): Promise<Raw> {
       <button class="rollhead" data-pick-lot="${r.lot_id}" aria-expanded="${r.lot_id === S.lotId}">
         <span class="mono lab">${r.label}</span><span class="it">${r.item_code} · ${r.item_name}</span>
         ${rollBar(r)}
-        <span class="nums"><b>${qty(r.available)}</b> free · ${qty(r.reserved)} reserved · ${qty(r.held)} on hold · ${qty(r.rejected)} rejected</span>
+        <span class="nums"><b>${qty(r.available)}</b> ${String(r.unit).toLowerCase()} free · ${qty(r.reserved)} reserved · ${qty(r.held)} on hold · ${qty(r.rejected)} rejected${r.roll?.metres_per_kg && r.unit === 'KG' ? html` · <b>≈ ${qty(String(+(Number(r.available) * r.roll.metres_per_kg).toFixed(1)))} m</b> free <small>(width ${r.roll.width_cm} cm, ${r.roll.gsm} GSM)</small>` : r.unit === 'KG' ? html` · <small>metres after quality measures the roll</small>` : ''}</span>
       </button>
       ${r.lot_id === S.lotId ? lotPanel(r) : ''}
     </article>`) : html`<div class="card"><p class="empty">No rolls yet. Receive material, or run the worked example from the Overview.</p></div>`}</section>
@@ -282,7 +289,7 @@ const ICONS: Record<string, string> = {
   employees: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M20 21v-2a4 4 0 0 0-3-4 M17 3a4 4 0 0 1 0 8', attendance: 'M12 8v5l3 2 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
   leave: 'M3 5h18v16H3z M3 10h18 M8 3v4 M16 3v4', payroll: 'M3 5h17v15H3z M3 5V3h14 M15 10h7v6h-7z', users: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
   owner: 'M3 3h18v6H3z M3 13h8v8H3z M15 13h6v8h-6z', escalations: 'M12 2 2 20h20z M12 9v5 M12 17h.01', crm: 'M16 11a4 4 0 1 0-8 0 M4 21a8 8 0 0 1 16 0', quotes: 'M6 3h9l4 4v14H6z M9 12h7 M9 16h7', materials: 'M4 7l8-4 8 4-8 4z M4 12l8 4 8-4 M4 17l8 4 8-4', mtypes: 'M3 6h18 M3 12h12 M3 18h8', vendors: 'M3 21V8l9-5 9 5v13 M9 21v-6h6v6', clients: 'M17 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2 M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M21 21v-2a4 4 0 0 0-3-3.9', aimodels: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z',  sales: 'M3 17l5-5 4 4 8-9 M15 7h5v5', barcodes: 'M4 5v14 M7 5v14 M11 5v14 M14 5v14 M18 5v14 M21 5v14', reports: 'M4 20V10 M10 20V4 M16 20v-7 M22 20H2',
-  msl: 'M4 20h16 M4 20V10 M10 20V4 M16 20v-7 M3 14h18', storage: 'M4 4h16v16H4z M4 10h16 M4 15h16 M12 4v16', warehouses: 'M3 21V9l9-6 9 6v12 M7 21v-8h10v8 M7 17h10', approvals: 'M9 12l2 2 4-4 M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z', rates: 'M4 19V5 M4 19h16 M8 15l3-4 3 2 5-6', vorders: 'M6 3h9l4 4v14H6z M9 12h7 M9 16h7', vmaterials: 'M4 7l8-4 8 4-8 4z M4 12l8 4 8-4 M4 17l8 4 8-4', vcourier: 'M3 7h11v10H3z M14 10h4l3 3v4h-7 M7 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4 M17 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4', vchat: 'M4 5h16v11H8l-4 4z', vinbox: 'M3 12h5l2 3h4l2-3h5 M5 5h14l2 7v7H3v-7z', finished: 'M20 12 12 20 4 12V4h8z M8 8h.01', brands: 'M12 2l3 7h7l-5.5 4.5 2 7.5-6.5-4.5-6.5 4.5 2-7.5L2 9h7z', categories: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z', colours: 'M12 3a9 9 0 1 0 0 18c1 0 2-1 2-2s-1-2 0-3 3 0 4-1 3-3 3-5c0-4-4-7-9-7z M7.5 11h.01 M10.5 7.5h.01 M15 7.5h.01',
+  mslfg: 'M20 12 12 20 4 12V4h8z M8 8h.01', msltype: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z', msl: 'M4 20h16 M4 20V10 M10 20V4 M16 20v-7 M3 14h18', storage: 'M4 4h16v16H4z M4 10h16 M4 15h16 M12 4v16', warehouses: 'M3 21V9l9-6 9 6v12 M7 21v-8h10v8 M7 17h10', approvals: 'M9 12l2 2 4-4 M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z', rates: 'M4 19V5 M4 19h16 M8 15l3-4 3 2 5-6', vorders: 'M6 3h9l4 4v14H6z M9 12h7 M9 16h7', vmaterials: 'M4 7l8-4 8 4-8 4z M4 12l8 4 8-4 M4 17l8 4 8-4', vcourier: 'M3 7h11v10H3z M14 10h4l3 3v4h-7 M7 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4 M17 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4', vchat: 'M4 5h16v11H8l-4 4z', vinbox: 'M3 12h5l2 3h4l2-3h5 M5 5h14l2 7v7H3v-7z', finished: 'M20 12 12 20 4 12V4h8z M8 8h.01', brands: 'M12 2l3 7h7l-5.5 4.5 2 7.5-6.5-4.5-6.5 4.5 2-7.5L2 9h7z', categories: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z', colours: 'M12 3a9 9 0 1 0 0 18c1 0 2-1 2-2s-1-2 0-3 3 0 4-1 3-3 3-5c0-4-4-7-9-7z M7.5 11h.01 M10.5 7.5h.01 M15 7.5h.01',
   roles: 'm12 2 9 4v6c0 5-9 10-9 10S3 17 3 12V6z', signins: 'M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2 M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2' };
 const icon = (id: string) => raw(`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[id] ?? ICONS.overview}"/></svg>`);
 const initials = (n: string) => n.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
@@ -378,7 +385,7 @@ async function computeVis() {
 const VIEWS: Record<View, () => Promise<Raw>> = {
   overview, po: poView, receiving: receivingView, quality: qualityView, stock: stockView, audit: auditView,
   employees: H.employeesView, attendance: H.attendanceView, leave: H.leaveView, payroll: H.payrollView,
-  owner: O.ownerView, escalations: O.escalationsView, reports: P.reportsView, barcodes: B.barcodesView, materials: MX.materialsView, mtypes: MX.typesView, vendors: MX.vendorsView, rates: RT.ratesView, approvals: AP.approvalsView, warehouses: WH.warehousesView, msl: SM.mslView, storage: SM.storageView, vorders: VP.ordersView, vmaterials: VP.materialsView, vcourier: VP.courierView, vchat: VP.chatView, vinbox: VP.inboxView, finished: CT.finishedView, brands: CT.brandsView, categories: CT.categoriesView, colours: CT.coloursView, work: WK.workView, products: BM.productsView, planning: PN.planningView, aimodels: AI.aiView, users: A.usersView, roles: A.rolesView, signins: A.signinsView, account: A.accountView,
+  owner: O.ownerView, escalations: O.escalationsView, reports: P.reportsView, barcodes: B.barcodesView, materials: MX.materialsView, mtypes: MX.typesView, vendors: MX.vendorsView, rates: RT.ratesView, approvals: AP.approvalsView, warehouses: WH.warehousesView, msl: SM.mslView, msltype: SM.mslTypeView, mslfg: SM.mslFgView, storage: SM.storageView, vorders: VP.ordersView, vmaterials: VP.materialsView, vcourier: VP.courierView, vchat: VP.chatView, vinbox: VP.inboxView, finished: CT.finishedView, brands: CT.brandsView, categories: CT.categoriesView, colours: CT.coloursView, work: WK.workView, products: BM.productsView, planning: PN.planningView, aimodels: AI.aiView, users: A.usersView, roles: A.rolesView, signins: A.signinsView, account: A.accountView,
 };
 
 let queued = false;
@@ -523,7 +530,7 @@ document.addEventListener('submit', async (ev) => {
       const [poLineId, itemId] = val('r-line').split('|'); const poId = val('r-po');
       return void act('Receipt posted. The roll is on QC hold', (c) => rcv.postReceipt(c, { siteId: K.world.siteId, partnerId: K.world.vendorId, poId, challanNo: val('r-challan'), lines: [{ poLineId, itemId, qty: val('r-qty') }] }));
     }
-    case 'qc-submit': return void act('Recommendation recorded', async (c) => qc.submitInspection(c, { inspectionId: S.inspId, expectedVersion: await insVer(c), inspectedQty: val('q-sample'), recommendAccept: val('q-ra'), recommendReject: val('q-rr') }));
+    case 'qc-submit': return void act('Recommendation recorded', async (c) => qc.submitInspection(c, { inspectionId: S.inspId, expectedVersion: await insVer(c), inspectedQty: val('q-sample'), recommendAccept: val('q-ra'), recommendReject: val('q-rr'), rollWidth: (document.getElementById('q-width') as HTMLInputElement | null)?.value, rollGsm: (document.getElementById('q-gsm') as HTMLInputElement | null)?.value }));
     case 'qc-disp': return void act('Disposition recorded', async (c) => qc.dispositionInspection(c, { inspectionId: S.inspId, expectedVersion: await insVer(c), acceptQty: val('d-acc'), rejectQty: val('d-rej') }));
     case 'reserve': return void act('Stock reserved', (c) => inv.reserveStock(c, { lotId: S.lotId, qty: val('s-qty'), demandType: 'cut_order', demandRef: val('s-ref') }));
     case 'putaway': return void act('Stock moved', async (c) => {
@@ -564,6 +571,12 @@ document.addEventListener('input', async (ev) => {
   if (await CT.onInput(t)) return;
   if (await RT.onInput(t)) return;
   if (await SM.onInput(t)) return;
+  if (t.id === 'q-width' || t.id === 'q-gsm') { // live: metres (or kg) of this roll from its width and GSM
+    const o = document.getElementById('q-metres'); const w = Number(val('q-width')), g = Number(val('q-gsm')); if (!o) return;
+    const n = Number(o.dataset.qty), perKg = w > 0 && g > 0 ? 1000 / (g * (w / 100)) : 0;
+    o.textContent = perKg ? (o.dataset.unit === 'KG' ? `${n} kg × 1000 ÷ (${g} × ${(w / 100).toFixed(2)} m) = ${(n * perKg).toFixed(2)} m  (${perKg.toFixed(2)} m per kg)` : `${n} m ÷ ${perKg.toFixed(2)} m per kg = ${(n / perKg).toFixed(2)} kg`) : 'Metres = weight in kg × 1000 ÷ (GSM × width in metres)';
+    return;
+  }
   if (await BK.onInput(t)) return;
   if (t.id === 'filter') { S.filter = t.value; render(); }
 });

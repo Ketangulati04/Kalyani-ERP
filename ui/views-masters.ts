@@ -162,14 +162,14 @@ function unitFields(pre: string, units: { code: string; name: string }[], t: Rec
     <label>BOM units in 1 purchase unit <small>(e.g. 1 KG of jersey = 3.5 M)</small><input id="${pre}pfac" inputmode="decimal" value="${n6(t?.purchase_factor)}" placeholder="1" /></label>
     <label>Purchase in pack of <small>(purchase units; blank = any quantity)</small><input id="${pre}pack" inputmode="decimal" value="${n6(t?.purchase_pack)}" placeholder="e.g. 1000" /></label>
     <label>Alternate unit <small>(another way to show quantities; optional)</small>${u('aunit', t?.alt_unit, 'None')}</label>
-    <label>Alternate units in 1 BOM unit <small>(e.g. 1 M = 1.0936 YD)</small><input id="${pre}afac" inputmode="decimal" value="${n6(t?.alt_factor)}" /></label></div></fieldset>`;
+    <label>Alternate units in 1 BOM unit <small>(e.g. 1 M = 1.0936 YD; fabric in KG shown in M: leave blank and each roll's width and GSM from quality check decide it)</small><input id="${pre}afac" inputmode="decimal" value="${n6(t?.alt_factor)}" /></label></div></fieldset>`;
 }
 const readUnits = (pre: string) => ({ purchaseUnit: val(pre + 'punit') || null, purchaseFactor: val(pre + 'pfac') || (val(pre + 'punit') ? null : null), altUnit: val(pre + 'aunit') || null, altFactor: val(pre + 'afac') || null, purchasePack: val(pre + 'pack') || null });
 /** "Bought in KG: 1 KG = 3.5 M. Stock and BOMs in M. Also shown in YD: 1 M = 1.0936 YD. Bought in whole packs of 12 CONE (3 KG)." */
 export function unitsText(t: Record<string, any>): string {
   const bom = t.default_unit, pu = t.purchase_unit ?? bom, pf = t.purchase_unit ? Number(t.purchase_factor) : 1;
   const parts = [pu === bom ? `Bought, stocked and used in BOMs in ${bom}.` : `Bought in ${pu}: 1 ${pu} = ${n6(pf)} ${bom}. Stock and BOMs in ${bom}.`];
-  if (t.alt_unit) parts.push(`Also shown in ${t.alt_unit}: 1 ${bom} = ${n6(t.alt_factor)} ${t.alt_unit}.`);
+  if (t.alt_unit) parts.push(t.alt_factor == null ? `Also shown in ${t.alt_unit}, worked out for each roll from the width and GSM measured at quality check: metres = kg × 1000 ÷ (GSM × width in m).` : `Also shown in ${t.alt_unit}: 1 ${bom} = ${n6(t.alt_factor)} ${t.alt_unit}.`);
   if (t.purchase_pack) parts.push(`Bought in whole packs of ${n6(t.purchase_pack)} ${pu}${pu !== bom ? ` (${n6(Number(t.purchase_pack) * pf)} ${bom})` : ''}.`);
   return parts.join(' ');
 }
@@ -185,7 +185,7 @@ function matUnitFields(pre: string, t: Record<string, any>, it: Record<string, a
   return html`<fieldset><legend>Units of this material <small>(blank = as the type: ${unitsText(t)})</small></legend><div class="grid2">
     ${pu ? html`<label>${t.default_unit} in 1 ${pu} <small>(blank = ${byWeight ? 'worked out from width and GSM, or ' : ''}${n6(t.purchase_factor)} as the type)</small><input id="${pre}pfac" inputmode="decimal" value="${v('pfac', typed)}" placeholder="${it?.purchase_factor_src === 'auto' ? n6(it.purchase_factor) + ' worked out' : n6(t.purchase_factor)}" /></label>` : ''}
     <label>Purchase in pack of <small>(${pu ?? t.default_unit}; blank = ${t.purchase_pack ? n6(t.purchase_pack) + ' as the type' : 'any quantity'})</small><input id="${pre}pack" inputmode="decimal" value="${v('pack', it?.purchase_pack ? n6(it.purchase_pack) : '')}" /></label>
-    ${t.alt_unit ? html`<label>${t.alt_unit} in 1 ${t.default_unit} <small>(blank = ${n6(t.alt_factor)} as the type)</small><input id="${pre}afac" inputmode="decimal" value="${v('afac', it?.alt_factor ? n6(it.alt_factor) : '')}" /></label>` : ''}</div></fieldset>`;
+    ${t.alt_unit ? html`<label>${t.alt_unit} in 1 ${t.default_unit} <small>(blank = ${t.alt_factor == null ? 'from each roll at quality check' : n6(t.alt_factor) + ' as the type'})</small><input id="${pre}afac" inputmode="decimal" value="${v('afac', it?.alt_factor ? n6(it.alt_factor) : '')}" /></label>` : ''}</div></fieldset>`;
 }
 const readMatUnits = (pre: string) => {
   const g = (k: string) => (document.getElementById(pre + k) as HTMLInputElement | null);

@@ -53,7 +53,11 @@ async function checkUnits(db: Db, bomUnit: string, u: TypeUnits) {
   const num = (v: unknown, what: string) => { const s = String(v ?? '').trim(); if (!POS.test(s) || Number(s) <= 0) throw badRequest(`${what}: a number above zero, up to 6 decimals`); return s; };
   let purchaseUnit = u.purchaseUnit || null, purchaseFactor = null as string | null, altUnit = u.altUnit || null, altFactor = null as string | null, purchasePack = null as string | null;
   if (purchaseUnit) { await unitOk(purchaseUnit, 'Purchase unit'); purchaseFactor = purchaseUnit === bomUnit ? '1' : num(u.purchaseFactor, `How many ${bomUnit} in one ${purchaseUnit}`); }
-  if (altUnit) { await unitOk(altUnit, 'Alternate unit'); if (altUnit === bomUnit) throw badRequest('The alternate unit must differ from the BOM unit'); altFactor = num(u.altFactor, `How many ${altUnit} in one ${bomUnit}`); }
+  if (altUnit) {
+    await unitOk(altUnit, 'Alternate unit'); if (altUnit === bomUnit) throw badRequest('The alternate unit must differ from the BOM unit');
+    // fabric in KG shown in metres (or the other way): left blank, each roll's own width and GSM from quality check decide it
+    altFactor = byRoll(bomUnit, altUnit) && (u.altFactor == null || String(u.altFactor).trim() === '') ? null : num(u.altFactor, `How many ${altUnit} in one ${bomUnit}`);
+  }
   if (u.purchasePack != null && String(u.purchasePack).trim() !== '') purchasePack = num(u.purchasePack, 'Purchase pack');
   return { purchaseUnit, purchaseFactor, altUnit, altFactor, purchasePack };
 }
@@ -129,6 +133,11 @@ async function nextCode(db: Db, table: 'item' | 'partner', prefix: string): Prom
 /** A material's own conversions; null or '' = as its type. purchaseFactor left blank is worked out from width and GSM where it can be. */
 export type MaterialUnits = { purchaseFactor?: string | number | null; altFactor?: string | number | null; purchasePack?: string | number | null };
 export type NewMaterial = MaterialUnits & { typeId: string; name: string; code?: string; unit?: string; description?: string; hsnCode?: string; gstRate?: string; reorderLevel?: string; attributes?: Record<string, unknown>; parentId?: string | null };
+
+/** KG and M: the alternate quantity can come from each roll's measured width and GSM. */
+export const byRoll = (bomUnit: string, altUnit: string | null) => (bomUnit === 'KG' && altUnit === 'M') || (bomUnit === 'M' && altUnit === 'KG');
+/** Linear metres in a roll = weight in kg × 1000 ÷ (GSM × width in metres). */
+export function rollMetres(kg: number, gsm: number, widthCm: number) { return gsm > 0 && widthCm > 0 ? +((kg * 1000) / (gsm * (widthCm / 100))).toFixed(2) : null; }
 
 /**
  * Fabric bought by weight and used by length (or the other way): metres in one kilo = 1000 ÷ (GSM × width in metres).
