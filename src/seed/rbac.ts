@@ -46,7 +46,7 @@ export const ROLES: Record<string, { description: string; perms: string[] }> = {
   HRE: { description: 'HR executive (no salary access)',
          perms: ['hr.employee.view', 'hr.employee.create', 'hr.employee.edit', 'hr.attendance.view', 'hr.attendance.mark', 'hr.leave.view'] },
   OWN: { description: 'Business owner (sees everything, can override approvals)',
-         perms: ['ai.manage', 'bom.view', 'plan.view', 'production.view', 'barcode.view', 'catalog.manage', 'article.edit', 'combo.make', 'partner.create', 'partner.edit', 'partner.submit', 'mtype.manage', 'unit.create', 'owner.view', 'owner.override', 'escalation.raise', 'escalation.senior', 'escalation.view', 'audit.view', 'user.view',
+         perms: ['ai.manage', 'bom.view', 'plan.view', 'production.view', 'barcode.view', 'catalog.manage', 'article.edit', 'combo.make', 'partner.create', 'partner.edit', 'partner.submit', 'mtype.manage', 'unit.create', 'item.create', 'item.edit', 'item.submit', 'owner.view', 'owner.override', 'escalation.raise', 'escalation.senior', 'escalation.view', 'audit.view', 'user.view',
                  'inventory.view', 'po.view', 'item.view', 'partner.view', 'receipt.view', 'qc.view',
                  'hr.employee.view', 'hr.attendance.view', 'hr.leave.view', 'hr.payroll.view', 'hr.salary.view'] },
   SUP: { description: 'Line supervisor (own team)',

@@ -247,4 +247,13 @@ describe('units of a material type: purchase, BOM (stock), alternate, pack', () 
     const own = await w.as('md', (c) => md.updateMaterial(c, { itemId: lbl.id, expectedVersion: lbl.version, purchasePack: '500' }));
     expect((await md.itemUnits(w.pool, [own.id])).get(own.id)!.step).toBe(500);              // its own pack instead of the type's 1000
   });
+  it('the owner can add, edit and submit materials, but not approve their own', async () => {
+    const knit = (await w.pool.query(`SELECT id FROM material_type WHERE code='KNIT'`)).rows[0].id;
+    const m = await w.as('own', (c) => md.createMaterial(c, { typeId: knit, name: 'Owner jersey 200 GSM', attributes: { width: 150, gsm: 200 } }));
+    expect(m).toMatchObject({ status: 'draft', purchase_factor_src: 'auto' });
+    const e = await w.as('own', (c) => md.updateMaterial(c, { itemId: m.id, expectedVersion: m.version, hsnCode: '6006' }));
+    const s = await w.as('own', (c) => masters.submitItem(c, { itemId: m.id, expectedVersion: e.version }));
+    await rejects(w.as('own', (c) => masters.approveItem(c, { itemId: m.id, expectedVersion: s.version })), 'FORBIDDEN');
+    expect((await w.as('eng', (c) => masters.approveItem(c, { itemId: m.id, expectedVersion: s.version }))).status).toBe('active');
+  });
 });
