@@ -16,6 +16,7 @@ import * as bulk from './domain/bulk.js';
 import * as catalog from './domain/catalog.js';
 import * as combo from './domain/combo.js';
 import * as levels from './domain/stock-levels.js';
+import * as rates from './domain/rates.js';
 import * as plan from './domain/planning.js';
 import * as prod from './domain/production.js';
 import { startDailyPlan } from './jobs/daily-plan.js';
@@ -41,7 +42,7 @@ const ver = z.number().int().positive();
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
 export async function buildServer(pool: Pool): Promise<FastifyInstance> {
-  const app = Fastify({ logger: process.env.NODE_ENV !== 'test' && process.env.LOG !== 'off' });
+  const app = Fastify({ logger: process.env.NODE_ENV !== 'test' && process.env.LOG !== 'off', bodyLimit: 5 * 1024 * 1024 }); // room for a 3 MB quotation as base64
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof ZodError) return reply.code(400).send({ error: { code: 'VALIDATION', message: 'Invalid input', details: err.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) } });
@@ -226,7 +227,10 @@ export async function buildServer(pool: Pool): Promise<FastifyInstance> {
   cmd('/api/partners/:id/submit', 'partner.submit', ev, (c, b, p) => masters.submitPartner(c, { partnerId: p.id, expectedVersion: b.expectedVersion }));
   cmd('/api/partners/:id/verify-bank', 'partner.bank.verify', ev, (c, b, p) => masters.verifyPartnerBank(c, { partnerId: p.id, expectedVersion: b.expectedVersion }));
   cmd('/api/partners/:id/approve', 'partner.approve', ev, (c, b, p) => masters.approvePartner(c, { partnerId: p.id, expectedVersion: b.expectedVersion }));
-  cmd('/api/rates', 'rate.propose', z.object({ partnerId: id, itemId: id, rate: pos, effectiveFrom: date, minQty: pos.optional() }), (c, b) => masters.proposeRate(c, b), true);
+  cmd('/api/rates', 'rate.propose', z.object({ partnerId: id, itemId: id, rate: pos, effectiveFrom: date, effectiveTo: date.nullish(), minQty: pos.optional(), kind: z.enum(['purchase', 'job']).optional(), process: z.string().optional(), quoteRef: z.string().optional(), note: z.string().optional() }), (c, b) => masters.proposeRate(c, b), true);
+  app.get('/api/rates', read((db, a, r) => { const q = r.query as Record<string, string | undefined>; return rates.listRates(db, a.id, { kind: q.kind === 'job' || q.kind === 'purchase' ? q.kind : undefined, partnerId: q.vendor, itemId: q.item, status: q.status, on: q.on, q: q.q }); }));
+  cmd('/api/rates/:id/quotation', 'rate.quote', z.object({ fileName: z.string(), mime: z.string(), dataBase64: z.string().max(4_300_000) }), (c, b, p) => rates.attachQuote(c, { rateId: p.id, ...b }));
+  app.get('/api/quotations/:id', read((db, a, r) => rates.getQuote(db, a.id, (r.params as { id: string }).id)));
   cmd('/api/rates/:id/approve', 'rate.approve', none, (c, _b, p) => masters.approveRate(c, { rateId: p.id }));
 
   // ── products, BOMs and packs ──

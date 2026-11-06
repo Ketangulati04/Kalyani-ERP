@@ -115,14 +115,32 @@ export async function getPartner(db: Db, userId: string, partnerId: string) {
 
 // ───────────────────────── M04 Rates ─────────────────────────
 
-export async function proposeRate(ctx: Ctx, i: { partnerId: string; itemId: string; rate: string; effectiveFrom: string; minQty?: string }) {
+/**
+ * Propose a rate. kind 'purchase' (default): a purchase vendor's price for a material. kind 'job': a sub-contracting vendor's price
+ * for a process (dyeing, compacting…) on a material. On a base material the rate covers all its colours; on a colour, that colour only.
+ * Rates run from a date, optionally to a date. A different person approves it.
+ */
+export async function proposeRate(ctx: Ctx, i: { partnerId: string; itemId: string; rate: string; effectiveFrom: string; effectiveTo?: string | null; minQty?: string; kind?: 'purchase' | 'job'; process?: string; quoteRef?: string; note?: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'rate.propose', ANY);
-  const it = (await ctx.db.query('SELECT stock_unit FROM item WHERE id=$1', [i.itemId])).rows[0];
+  const it = (await ctx.db.query('SELECT stock_unit, kind, code FROM item WHERE id=$1', [i.itemId])).rows[0];
   if (!it) throw notFound('Item');
+  const kind = i.kind ?? 'purchase';
+  if (!['purchase', 'job'].includes(kind)) throw badRequest('Rate kind: purchase or job work');
+  const p = (await ctx.db.query('SELECT code, is_vendor, is_subcontractor, status FROM partner WHERE id=$1', [i.partnerId])).rows[0];
+  if (!p) throw notFound('Vendor');
+  if (kind === 'purchase' && !p.is_vendor) throw badRequest(`${p.code} is not a purchase vendor`);
+  if (kind === 'job' && !p.is_subcontractor) throw badRequest(`${p.code} is not a sub-contracting vendor`);
+  const process = kind === 'job' ? (i.process ?? '').trim() : '';
+  if (kind === 'job' && !process) throw badRequest('Name the process the job-work rate is for, like Dyeing or Compacting');
+  if (!/^\d{1,12}(\.\d{1,4})?$/.test(String(i.rate ?? '').trim())) throw badRequest('Rate: rupees, up to 4 decimals');
+  const day = (d: string | null | undefined, what: string) => { if (!d) return null; if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || Number.isNaN(Date.parse(d))) throw badRequest(`${what}: a date, YYYY-MM-DD`); return d; };
+  const from = day(i.effectiveFrom, 'From'); if (!from) throw badRequest('Say from which date the rate applies');
+  const to = day(i.effectiveTo, 'To'); if (to && to < from) throw badRequest('The rate ends before it starts');
+  if (i.minQty && !/^\d{1,12}(\.\d{1,4})?$/.test(i.minQty)) throw badRequest('From quantity: zero or more');
   const r = await ctx.db.query(
-    `INSERT INTO rate(partner_id, item_id, unit, rate, min_qty, effective_from, proposed_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-    [i.partnerId, i.itemId, it.stock_unit, i.rate, i.minQty ?? '0', i.effectiveFrom, ctx.actor.id]);
+    `INSERT INTO rate(partner_id, item_id, unit, rate, min_qty, effective_from, effective_to, proposed_by, kind, process, quote_ref, note)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+    [i.partnerId, i.itemId, it.stock_unit, String(i.rate).trim(), i.minQty || '0', from, to, ctx.actor.id, kind, process || null, i.quoteRef?.trim() || null, i.note?.trim() || null]);
   await audit(ctx, { action: 'rate.propose', entityType: 'rate', entityId: r.rows[0].id, after: r.rows[0] });
   return r.rows[0];
 }
@@ -135,22 +153,25 @@ export async function approveRate(ctx: Ctx, i: { rateId: string }) {
   assertIndependent(ctx.actor.id, rt.proposed_by, 'rate');
   // The newer approved rate ends the previous one the day before it starts; history is kept.
   await ctx.db.query(
-    `UPDATE rate SET status='superseded', effective_to = ($4::date - 1)
-      WHERE partner_id=$1 AND item_id=$2 AND status='approved' AND effective_from < $4::date AND id <> $3`,
-    [rt.partner_id, rt.item_id, rt.id, rt.effective_from]);
+    `UPDATE rate SET status='superseded', effective_to = LEAST(COALESCE(effective_to, $4::date - 1), $4::date - 1)
+      WHERE partner_id=$1 AND item_id=$2 AND kind=$5 AND process IS NOT DISTINCT FROM $6 AND min_qty=$7 AND status='approved' AND effective_from < $4::date AND id <> $3`,
+    [rt.partner_id, rt.item_id, rt.id, rt.effective_from, rt.kind, rt.process, rt.min_qty]);
   const r = await ctx.db.query(`UPDATE rate SET status='approved', approved_by=$2 WHERE id=$1 RETURNING *`, [i.rateId, ctx.actor.id]);
   await audit(ctx, { action: 'rate.approve', entityType: 'rate', entityId: i.rateId, after: r.rows[0] });
   return r.rows[0];
 }
 
-/** The approved rate in force on a date for a quantity (best quantity band wins). */
-export async function currentRate(db: Db, partnerId: string, itemId: string, qty: string, on: string = new Date().toISOString().slice(0, 10)) {
+/**
+ * The approved purchase rate in force on a date for a quantity (best quantity band wins). A colour uses its own rate if it has one,
+ * otherwise its base material's.
+ */
+export async function currentRate(db: Db, partnerId: string, itemId: string, qty: string, on: string = new Date().toISOString().slice(0, 10), kind: 'purchase' | 'job' = 'purchase', process?: string) {
   const r = await db.query(
-    `SELECT * FROM rate
-      WHERE partner_id=$1 AND item_id=$2 AND status IN ('approved','superseded')
-        AND effective_from <= $4::date AND (effective_to IS NULL OR effective_to >= $4::date)
-        AND min_qty <= $3::numeric
-      ORDER BY min_qty DESC, effective_from DESC LIMIT 1`,
-    [partnerId, itemId, qty, on]);
+    `SELECT r.* FROM rate r JOIN item x ON x.id=$2
+      WHERE r.partner_id=$1 AND r.item_id IN (x.id, x.parent_id) AND r.kind=$5 AND ($6::text IS NULL OR r.process=$6) AND r.status IN ('approved','superseded')
+        AND r.effective_from <= $4::date AND (r.effective_to IS NULL OR r.effective_to >= $4::date)
+        AND r.min_qty <= $3::numeric
+      ORDER BY (r.item_id = x.id) DESC, r.min_qty DESC, r.effective_from DESC LIMIT 1`,
+    [partnerId, itemId, qty, on, kind, process ?? null]);
   return r.rows[0] ?? null;
 }

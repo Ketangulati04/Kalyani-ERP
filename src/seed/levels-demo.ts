@@ -46,4 +46,17 @@ export async function seedLevelsDemo(w: World) {
     const v2b = (await q('SELECT version FROM qc_inspection WHERE id=$1', [i.id]))[0].version;
     await w.as('qcm', (c) => qc.dispositionInspection(c, { inspectionId: i.id, expectedVersion: v2b, acceptQty: i.qty, rejectQty: '0' }));
   }
+
+  // vendor rates: picot for all colours, black dearer; job-work rates from the dyer, one new rate waiting for approval
+  const rate = async (who: string, i: Parameters<typeof masters.proposeRate>[1], approve = true) => {
+    const r = await w.as(who, (c) => masters.proposeRate(c, i));
+    if (approve) await w.as('com', (c) => masters.approveRate(c, { rateId: r.id }));
+  };
+  const shakti = (await q(`SELECT id FROM partner WHERE name='Shakti Dyeing and Processing'`))[0].id;
+  const nextMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
+  await rate('buy', { partnerId: v2, itemId: base.id, rate: '3.0000', effectiveFrom: '2026-04-01', quoteRef: 'AE/Q/2026/31' });
+  await rate('buy', { partnerId: v2, itemId: blk, rate: '3.4000', effectiveFrom: '2026-04-01', quoteRef: 'AE/Q/2026/31', note: 'Black costs more: dyed yarn' });
+  await rate('buy', { kind: 'job', partnerId: shakti, itemId: w.items.fabric, process: 'Dyeing', rate: '18.0000', effectiveFrom: '2026-04-01', quoteRef: 'SDP-112' });
+  await rate('buy', { kind: 'job', partnerId: shakti, itemId: w.items.fabric, process: 'Compacting', rate: '4.0000', effectiveFrom: '2026-04-01', quoteRef: 'SDP-112' });
+  await rate('buy', { kind: 'job', partnerId: shakti, itemId: w.items.fabric, process: 'Dyeing', rate: '19.5000', effectiveFrom: nextMonth, quoteRef: 'SDP-140', note: 'Dye prices up' }, false);
 }

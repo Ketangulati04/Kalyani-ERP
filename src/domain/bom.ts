@@ -244,7 +244,10 @@ export const lineQty = (l: Pick<BomLineRow, 'qty' | 'qty_by_size' | 'wastage_pct
 /** The cheapest approved price that is in force today for each material. */
 async function bestRates(db: Db, itemIds: string[]) {
   if (!itemIds.length) return new Map<string, number>();
-  const r = await db.query(`SELECT item_id, min(rate)::text AS rate FROM rate WHERE item_id = ANY($1::uuid[]) AND status IN ('approved','superseded') AND effective_from <= CURRENT_DATE AND (effective_to IS NULL OR effective_to >= CURRENT_DATE) GROUP BY item_id`, [itemIds]);
+  // the cheapest purchase rate in force; a colour without its own uses its base material's
+  const r = await db.query(`SELECT DISTINCT ON (x.id) x.id AS item_id, r.rate::text AS rate FROM item x JOIN rate r ON r.item_id IN (x.id, x.parent_id)
+      WHERE x.id = ANY($1::uuid[]) AND r.kind='purchase' AND r.status IN ('approved','superseded') AND r.effective_from <= CURRENT_DATE AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE)
+      ORDER BY x.id, (r.item_id = x.id) DESC, r.rate`, [itemIds]);
   return new Map<string, number>(r.rows.map((x) => [x.item_id as string, num(x.rate)]));
 }
 

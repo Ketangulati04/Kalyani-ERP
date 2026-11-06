@@ -91,7 +91,9 @@ export async function createPO(ctx: Ctx, i: { siteId: string; partnerId: string;
 /** Items this vendor has an approved price for today (the only ones that can be ordered without typing a rate). */
 export async function pricedItems(db: Db, userId: string, partnerId: string): Promise<string[]> {
   await assertCan(db, userId, 'po.create', { anySite: true });
-  return (await db.query(`SELECT DISTINCT item_id FROM rate WHERE partner_id=$1 AND status IN ('approved','superseded') AND effective_from <= CURRENT_DATE AND (effective_to IS NULL OR effective_to >= CURRENT_DATE)`, [partnerId])).rows.map((r) => r.item_id as string);
+  // items with a purchase rate in force, and the colours of a base material that has one
+  return (await db.query(`SELECT DISTINCT i.id AS item_id FROM rate r JOIN item i ON i.id = r.item_id OR i.parent_id = r.item_id
+      WHERE r.partner_id=$1 AND r.kind='purchase' AND r.status IN ('approved','superseded') AND r.effective_from <= CURRENT_DATE AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE)`, [partnerId])).rows.map((r) => r.item_id as string);
 }
 
 /** What each line would cost at today's approved rates, so the form can show prices before the order is saved. */

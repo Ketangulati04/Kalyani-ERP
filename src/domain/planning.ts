@@ -112,8 +112,9 @@ export async function computePlan(db: Db, userId: string) {
   const ids = new Set<string>([...need.keys(), ...[...need.keys()].map(greyOf).filter(Boolean) as string[]]);
   const info = await itemInfo([...ids]);
   const rates = new Map<string, { partner_id: string; vendor: string; rate: number }>((await db.query(
-    `SELECT DISTINCT ON (r.item_id) r.item_id, r.partner_id, p.name AS vendor, r.rate::float AS rate FROM rate r JOIN partner p ON p.id=r.partner_id
-      WHERE r.status IN ('approved','superseded') AND r.effective_from <= CURRENT_DATE AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE) AND p.status='active' ORDER BY r.item_id, r.rate`)).rows.map((r) => [r.item_id, r]));
+    `SELECT DISTINCT ON (x.id) x.id AS item_id, r.partner_id, p.name AS vendor, r.rate::float AS rate FROM item x JOIN rate r ON r.item_id IN (x.id, x.parent_id) JOIN partner p ON p.id=r.partner_id
+      WHERE r.kind='purchase' AND r.status IN ('approved','superseded') AND r.effective_from <= CURRENT_DATE AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE) AND p.status='active'
+      ORDER BY x.id, (r.item_id = x.id) DESC, r.rate`)).rows.map((r) => [r.item_id, r]));
   const vendorNames = new Map<string, string>((await db.query(`SELECT id, name FROM partner WHERE is_vendor`)).rows.map((r) => [r.id, r.name]));
 
   const packSteps = new Map<string, number | null>(); // stock units in one purchase pack, for buying whole packs
