@@ -92,7 +92,7 @@ async function poView(): Promise<Raw> {
     const sel = S.poId ? await po.getPO(db, uid(), S.poId).catch(() => null) : null;
     const rcpt = sel ? (await db.query(`SELECT r.number, r.challan_no, r.received_at FROM receipt r WHERE r.po_id=$1 ORDER BY r.received_at`, [sel.id])).rows : [];
     const names = Object.fromEntries((await db.query('SELECT id, username FROM app_user')).rows.map((r) => [r.id, r.username]));
-    const items = (await db.query(`SELECT id, code, name, stock_unit FROM item WHERE status='active' ORDER BY code`)).rows;
+    const items = (await db.query(PF.ITEMS_SQL)).rows;
     const vendors = (await db.query(`SELECT id, code, name FROM partner WHERE status='active' AND is_vendor ORDER BY code`)).rows;
     const itemCodes = Object.fromEntries((await db.query('SELECT id, code FROM item')).rows.map((r) => [r.id, r.code]));
     const fromPr = sel ? ((await db.query('SELECT number FROM purchase_request WHERE po_id=$1', [sel.id])).rows[0]?.number as string | undefined) : undefined;
@@ -406,7 +406,7 @@ document.addEventListener('click', async (ev) => {
   if (await PN.onClick(t)) return;
   if (await WK.onClick(t)) return;
   if (await AI.onClick(t)) return;
-  if (await PF.onClick(t, async () => (await read((db) => db.query(`SELECT id, code, name, stock_unit FROM item WHERE status='active' ORDER BY code`))).rows as never)) return;
+  if (await PF.onClick(t, async () => (await read((db) => db.query(PF.ITEMS_SQL))).rows as never)) return;
   const pp = t.closest('[data-pick-po]') as HTMLElement | null; if (pp) { S.poId = pp.dataset.pickPo!; return render(); }
   const pq = t.closest('[data-pick-qc]') as HTMLElement | null; if (pq) { S.inspId = pq.dataset.pickQc!; return render(); }
   const pl = t.closest('[data-pick-lot]') as HTMLElement | null; if (pl) { S.lotId = S.lotId === pl.dataset.pickLot ? '' : pl.dataset.pickLot!; return render(); }
@@ -414,7 +414,7 @@ document.addEventListener('click', async (ev) => {
   const a = b.dataset.act!, id = b.dataset.id ?? '', v = Number(b.dataset.v ?? 0);
   switch (a) {
     case 'signout': return signOut();
-    case 'toggle-newpo': { const its = (await read((db) => db.query(`SELECT id, code, name, stock_unit FROM item WHERE status='active' ORDER BY code`))).rows; const vs = (await read((db) => db.query(`SELECT id, code, name FROM partner WHERE status='active' AND is_vendor ORDER BY code`))).rows; if (PF.F.open) PF.F.open = false; else await PF.openNew(its, vs); await render(); if (PF.F.open) PF.requoteNow(); return; }
+    case 'toggle-newpo': { const its = (await read((db) => db.query(PF.ITEMS_SQL))).rows; const vs = (await read((db) => db.query(`SELECT id, code, name FROM partner WHERE status='active' AND is_vendor ORDER BY code`))).rows; if (PF.F.open) PF.F.open = false; else await PF.openNew(its, vs); await render(); if (PF.F.open) PF.requoteNow(); return; }
     case 'po-submit': return void act('Submitted for approval', async (c) => po.submitPO(c, { poId: S.poId, expectedVersion: await poVer(c) }));
     case 'po-approve': return void act('Approved', async (c) => po.approvePO(c, { poId: S.poId, expectedVersion: await poVer(c) }));
     case 'po-release': return void act('Released to vendor', async (c) => po.releasePO(c, { poId: S.poId, expectedVersion: await poVer(c) }));

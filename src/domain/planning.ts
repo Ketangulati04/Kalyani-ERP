@@ -11,6 +11,7 @@ import { nextNumber } from '../core/numbering.js';
 import { badRequest, invalidState, notFound, staleVersion } from '../core/errors.js';
 import { applies, lineQty } from './bom.js';
 import * as po from './po.js';
+import { itemUnits, toPacks } from './master-data.js';
 
 import { createCutOrder } from './production.js';
 const ANY = { anySite: true } as const;
@@ -115,6 +116,7 @@ export async function computePlan(db: Db, userId: string) {
       WHERE r.status IN ('approved','superseded') AND r.effective_from <= CURRENT_DATE AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE) AND p.status='active' ORDER BY r.item_id, r.rate`)).rows.map((r) => [r.item_id, r]));
   const vendorNames = new Map<string, string>((await db.query(`SELECT id, name FROM partner WHERE is_vendor`)).rows.map((r) => [r.id, r.name]));
 
+  const packSteps = new Map<string, number | null>(); // stock units in one purchase pack, for buying whole packs
   const materials: Array<{ item_id: string; code: string; name: string; unit: string; kind: string; make: boolean; grey_item_id: string | null; finish_loss_pct: number; on_hand: number; on_order: number; avg_use: number; min: number; manual_min: number | null; cover_days: number; lead_days: number; vendor_id: string | null; vendor: string | null; rate: number | null; rows: MatRow[]; buy_total: number }> = [];
   const buys: BuyLine[] = [];
   const done = new Set<string>();
@@ -122,6 +124,7 @@ export async function computePlan(db: Db, userId: string) {
   for (const id of order) {
     if (done.has(id)) continue; done.add(id);
     const it = info.get(id); if (!it) continue;
+    if (!packSteps.has(id)) packSteps.set(id, (await itemUnits(db, [id])).get(id)?.step ?? null);
     const ip = ips.get(id) ?? {}; const nd = need.get(id) ?? Array(months.length).fill(0);
     const cover = (ip.cover_days as number | null) ?? set.cover_days; const lead = (ip.lead_days as number | null) ?? set.lead_days;
     const avgUse = nd.reduce((a: number, b: number) => a + b, 0) / months.length;
@@ -133,7 +136,7 @@ export async function computePlan(db: Db, userId: string) {
     let buyTotal = 0;
     const rows: MatRow[] = months.map((m, mi) => {
       const receipts = arr[mi]; const have = open + receipts;
-      const buy = Math.max(0, r4(min + nd[mi] - have));
+      const buy = r4(toPacks(Math.max(0, r4(min + nd[mi] - have)), grey ? null : (packSteps.get(id) ?? null))); // bought in whole packs
       const closing = have + buy - nd[mi];
       const row = { month: m, need: r4(nd[mi]), opening: r4(open), receipts: r4(receipts), buy, closing: r4(closing) }; open = closing; buyTotal += buy;
       if (buy > 0) {

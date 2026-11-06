@@ -203,3 +203,30 @@ describe('bulk add', () => {
     expect(md.INDIAN_STATES.length).toBe(36);
   });
 });
+
+describe('units of a material type: purchase, BOM (stock), alternate, pack', () => {
+  const type = async (code: string) => (await w.pool.query('SELECT * FROM material_type WHERE code=$1', [code])).rows[0];
+  it('keeps each type\'s units and conversions, and checks them', async () => {
+    const knit = await type('KNIT');
+    expect(knit).toMatchObject({ default_unit: 'M', purchase_unit: 'KG', alt_unit: 'YD' }); expect(Number(knit.purchase_factor)).toBe(3.5);
+    await rejects(w.as('md', (c) => md.createMaterialType(c, { code: 'LACE', name: 'Lace', kind: 'TRIM', defaultUnit: 'M', purchaseUnit: 'ROLL' })), 'How many M in one ROLL');
+    await rejects(w.as('md', (c) => md.createMaterialType(c, { code: 'LACE', name: 'Lace', kind: 'TRIM', defaultUnit: 'M', altUnit: 'M', altFactor: 1 })), 'must differ');
+    await rejects(w.as('md', (c) => md.createMaterialType(c, { code: 'LACE', name: 'Lace', kind: 'TRIM', defaultUnit: 'M', purchaseUnit: 'NOPE', purchaseFactor: 1 })), 'unknown unit');
+    const lace = await w.as('own', (c) => md.createMaterialType(c, { code: 'LACE', name: 'Lace', kind: 'TRIM', defaultUnit: 'M', purchaseUnit: 'ROLL', purchaseFactor: '25', purchasePack: '4', altUnit: 'YD', altFactor: '1.0936' }));
+    expect(lace).toMatchObject({ purchase_unit: 'ROLL', default_unit: 'M' });               // the owner can make types
+    const up = await w.as('own', (c) => md.updateMaterialType(c, { id: lace.id, defaultUnit: 'KG', purchaseUnit: null, purchaseFactor: null, purchasePack: null }));
+    expect(up).toMatchObject({ default_unit: 'KG', purchase_unit: null, purchase_pack: null }); // no materials yet, so the BOM unit may still change
+    await rejects(w.as('md', (c) => md.updateMaterialType(c, { id: knit.id, defaultUnit: 'KG' })), 'cannot change');
+  });
+  it('purchase orders take whole packs only, and the plan buys whole packs', async () => {
+    const lbl = (await w.pool.query(`SELECT id FROM item WHERE name='Woven brand label'`)).rows[0].id;
+    const u = (await md.itemUnits(w.pool, [lbl])).get(lbl)!;
+    expect(u).toMatchObject({ stockUnit: 'PC', purchaseUnit: 'PC', pack: 1000, step: 1000 });
+    const v2 = (await w.pool.query(`SELECT id FROM partner WHERE name='Anand Elastics'`)).rows[0].id;
+    await rejects(w.as('buy', (c) => po.createPO(c, { siteId: w.siteId, partnerId: v2, lines: [{ itemId: lbl, qty: '1500', rate: '0.6' }] } as never)), '2 packs is 2000 PC');
+    expect((await w.as('buy', (c) => po.createPO(c, { siteId: w.siteId, partnerId: v2, lines: [{ itemId: lbl, qty: '2000', rate: '0.6' }] } as never))).status).toBe('draft');
+    const thr = (await w.pool.query(`SELECT id FROM item WHERE name LIKE 'Polyester thread%'`)).rows[0].id;
+    expect((await md.itemUnits(w.pool, [thr])).get(thr)).toMatchObject({ purchaseUnit: 'CONE', purchaseFactor: 0.25, pack: 12, step: 3 }); // a box of 12 cones = 3 KG
+    expect(md.toPacks(4.2, 3)).toBe(6); expect(md.toPacks(6, 3)).toBe(6); expect(md.toPacks(4.2, null)).toBe(4.2);
+  });
+});

@@ -6,6 +6,7 @@ import { badRequest, conflict, forbidden, invalidState, notFound, staleVersion }
 import { nextNumber } from '../core/numbering.js';
 import { lineAmount, qAdd, qGt, qLt, qSub } from '../core/qty.js';
 import { currentRate } from './masters.js';
+import { itemUnits } from './master-data.js';
 
 const RECEIVABLE = ['released', 'acknowledged', 'partial_receipt'];
 const AMENDABLE = ['released', 'acknowledged', 'partial_receipt'];
@@ -37,12 +38,22 @@ async function buildLines(ctx: Ctx, partnerId: string, lines: PoLineInput[]) {
   if (!lines.length) throw badRequest('A purchase order needs at least one item');
   if (lines.length > 50) throw badRequest('A purchase order can hold up to 50 items; split it into two orders');
   const out: { itemId: string; qty: string; unit: string; rate: string; dueDate: string | null; amount: string }[] = [];
+  const units = await itemUnits(ctx.db, lines.map((l) => l.itemId));
   for (const [n, l] of lines.entries()) {
     if (!/^\d+(\.\d{1,4})?$/.test(String(l.qty ?? '').trim()) || !qGt(String(l.qty).trim(), '0')) throw badRequest(`Item ${n + 1}: quantity must be a positive number`);
     if (l.dueDate && !(/^\d{4}-\d{2}-\d{2}$/.test(l.dueDate) && !Number.isNaN(Date.parse(l.dueDate)))) throw badRequest(`Item ${n + 1}: due date is not a valid date`);
     const it = (await ctx.db.query('SELECT id, code, status, stock_unit FROM item WHERE id=$1', [l.itemId])).rows[0];
     if (!it) throw notFound('Item');
     if (it.status !== 'active') throw invalidState(`Item ${it.code} is ${it.status}; only released items can be purchased`);
+    // bought in whole packs: the quantity (in the stock unit) must fill whole packs of the purchase unit
+    const u = units.get(l.itemId);
+    if (u?.step) {
+      const packs = Number(l.qty) / u.step;
+      if (Math.abs(packs - Math.round(packs)) > 1e-6) {
+        const up = Math.ceil(packs - 1e-9);
+        throw badRequest(`Item ${n + 1}: ${it.code} is bought in packs of ${u.pack} ${u.purchaseUnit}${u.purchaseUnit !== it.stock_unit ? ` (${u.step} ${it.stock_unit})` : ''}. ${l.qty} ${it.stock_unit} is not whole packs; ${up} pack${up === 1 ? '' : 's'} is ${+(up * u.step).toFixed(4)} ${it.stock_unit}`);
+      }
+    }
     let rate: string | undefined = l.rate;
     if (rate === undefined) {
       const r = await currentRate(ctx.db, partnerId, l.itemId, l.qty);

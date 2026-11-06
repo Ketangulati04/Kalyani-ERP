@@ -2,25 +2,31 @@ import type { World } from './demo.js';
 import * as masters from '../domain/masters.js';
 import * as md from '../domain/master-data.js';
 import * as bom from '../domain/bom.js';
+import * as admin from '../domain/admin.js';
 import { seedArticles } from './catalog-demo.js';
 
 const A = md.parseAttrs;
-export const TYPES: { code: string; name: string; kind: string; unit: string; tracking: string; prefix: string; attrs: string }[] = [
-  { code: 'KNIT', name: 'Knit fabric', kind: 'FABRIC', unit: 'M', tracking: 'ROLL', prefix: 'FAB', attrs: 'Width|number|cm|required\nGSM|number||required\nComposition|text' },
-  { code: 'WOVEN', name: 'Woven fabric', kind: 'FABRIC', unit: 'M', tracking: 'ROLL', prefix: 'WVN', attrs: 'Width|number|cm|required\nGSM|number\nWeave|text' },
-  { code: 'ELASTIC', name: 'Elastic and tapes', kind: 'TRIM', unit: 'M', tracking: 'LOT', prefix: 'TRM', attrs: 'Width|number|mm|required\nColour|text' },
-  { code: 'THREAD', name: 'Thread', kind: 'TRIM', unit: 'KG', tracking: 'LOT', prefix: 'THR', attrs: 'Count|text|required\nColour|text' },
-  { code: 'HARDWARE', name: 'Hooks, zips and buttons', kind: 'TRIM', unit: 'PC', tracking: 'LOT', prefix: 'HWR', attrs: 'Size|text\nFinish|text' },
-  { code: 'CUP', name: 'Bra cups and foam', kind: 'CUP', unit: 'PC', tracking: 'LOT', prefix: 'CUP', attrs: 'Cup size|text|required\nMoulding|text' },
-  { code: 'LABEL', name: 'Labels and tags', kind: 'PACKING', unit: 'PC', tracking: 'NONE', prefix: 'LBL', attrs: 'Printed text|text' },
-  { code: 'CARTON', name: 'Cartons and poly bags', kind: 'PACKING', unit: 'PC', tracking: 'NONE', prefix: 'PKG', attrs: 'Size|text|required' },
-  { code: 'GARMENT', name: 'Finished garments', kind: 'FG', unit: 'PC', tracking: 'LOT', prefix: 'FG', attrs: 'Size|text|required\nColour|text' },
+/** unit is the BOM (stock) unit; buy = [purchase unit, BOM units in one]; alt = [alternate unit, alternate units in one BOM unit]; pack = purchase units per pack. */
+export const TYPES: { code: string; name: string; kind: string; unit: string; tracking: string; prefix: string; attrs: string; buy?: [string, number]; alt?: [string, number]; pack?: number }[] = [
+  { code: 'KNIT', name: 'Knit fabric', kind: 'FABRIC', unit: 'M', tracking: 'ROLL', prefix: 'FAB', attrs: 'Width|number|cm|required\nGSM|number||required\nComposition|text', buy: ['KG', 3.5], alt: ['YD', 1.0936] },
+  { code: 'WOVEN', name: 'Woven fabric', kind: 'FABRIC', unit: 'M', tracking: 'ROLL', prefix: 'WVN', attrs: 'Width|number|cm|required\nGSM|number\nWeave|text', alt: ['YD', 1.0936] },
+  { code: 'ELASTIC', name: 'Elastic and tapes', kind: 'TRIM', unit: 'M', tracking: 'LOT', prefix: 'TRM', attrs: 'Width|number|mm|required\nColour|text', buy: ['ROLL', 50] },
+  { code: 'THREAD', name: 'Thread', kind: 'TRIM', unit: 'KG', tracking: 'LOT', prefix: 'THR', attrs: 'Count|text|required\nColour|text', buy: ['CONE', 0.25], pack: 12 },
+  { code: 'HARDWARE', name: 'Hooks, zips and buttons', kind: 'TRIM', unit: 'PC', tracking: 'LOT', prefix: 'HWR', attrs: 'Size|text\nFinish|text', buy: ['PKT', 100] },
+  { code: 'CUP', name: 'Bra cups and foam', kind: 'CUP', unit: 'PC', tracking: 'LOT', prefix: 'CUP', attrs: 'Cup size|text|required\nMoulding|text', alt: ['PAIR', 0.5], pack: 100 },
+  { code: 'LABEL', name: 'Labels and tags', kind: 'PACKING', unit: 'PC', tracking: 'NONE', prefix: 'LBL', attrs: 'Printed text|text', pack: 1000 },
+  { code: 'CARTON', name: 'Cartons and poly bags', kind: 'PACKING', unit: 'PC', tracking: 'NONE', prefix: 'PKG', attrs: 'Size|text|required', pack: 50 },
+  { code: 'GARMENT', name: 'Finished garments', kind: 'FG', unit: 'PC', tracking: 'LOT', prefix: 'FG', attrs: 'Size|text|required\nColour|text', alt: ['DOZ', 0.083333] },
 ];
 
 /** Material types, a fuller materials list, vendors with contacts, addresses and rate cards. */
 export async function seedMastersDemo(w: World) {
   const t: Record<string, string> = {};
-  for (const x of TYPES) t[x.code] = (await w.as('md', (c) => md.createMaterialType(c, { code: x.code, name: x.name, kind: x.kind, defaultUnit: x.unit, tracking: x.tracking, prefix: x.prefix, attrs: A(x.attrs) }))).id;
+  // more units that vendors sell in
+  for (const [code, name, precision] of [['ROLL', 'Roll', 0], ['BOX', 'Box', 0], ['CONE', 'Cone', 0], ['PKT', 'Packet', 0], ['DOZ', 'Dozen', 3], ['PAIR', 'Pair', 0], ['YD', 'Yard', 3]] as const)
+    await w.as('md', (c) => admin.createUnit(c, { code, name, precision }));
+  for (const x of TYPES) t[x.code] = (await w.as('md', (c) => md.createMaterialType(c, { code: x.code, name: x.name, kind: x.kind, defaultUnit: x.unit, tracking: x.tracking, prefix: x.prefix, attrs: A(x.attrs),
+    purchaseUnit: x.buy?.[0] ?? (x.pack ? x.unit : null), purchaseFactor: x.buy?.[1] ?? (x.pack ? 1 : null), altUnit: x.alt?.[0] ?? null, altFactor: x.alt?.[1] ?? null, purchasePack: x.pack ?? null }))).id;
 
   // The two original items get a type.
   for (const [id, code] of [[w.items.fabric, 'KNIT'], [w.items.trim, 'ELASTIC']] as const) {

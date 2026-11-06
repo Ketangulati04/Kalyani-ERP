@@ -82,6 +82,7 @@ async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
   <div class="card">${s && it ? html`<h2>${it.name} ${sChip(it.status)}</h2><p class="sub">${it.code} · ${it.type_name ?? 'no type'} · counted in ${it.stock_unit} · ${it.tracking === 'ROLL' ? 'tracked by roll' : it.tracking === 'LOT' ? 'tracked by lot' : 'not tracked'}</p>
     ${open.has('editmat') && d.edit && it.status !== 'submitted' ? html`<form class="form" data-form="editmat"><div class="grid2"><label>Name<input id="em-name" value="${it.name}" /></label><label>HSN code<input id="em-hsn" value="${it.hsn_code ?? ''}" /></label><label>GST %<input id="em-gst" value="${it.gst_rate ?? ''}" /></label><label>Reorder level<input id="em-reorder" value="${it.reorder_level ? Number(it.reorder_level) : ''}" /></label><label>Notes<input id="em-desc" value="${it.description ?? ''}" /></label>
       ${(it.attr_schema ?? []).map((a: md.AttrDef) => fld(a, it.attributes?.[a.key], 'ea-'))}</div><div class="row"><button class="primary" type="submit">Save changes</button><button type="button" data-act="mat-edit">Cancel</button></div></form>` : html`
+    ${(() => { const ty = d.types.find((x) => x.id === it.material_type_id); return ty ? html`<p class="note">${unitsText(ty)}</p>` : ''; })()}
     <div class="kvs"><div class="kv"><span>HSN code</span><b>${it.hsn_code ?? '–'}</b></div><div class="kv"><span>GST</span><b>${it.gst_rate ? Number(it.gst_rate) + '%' : '–'}</b></div><div class="kv"><span>Reorder level</span><b>${it.reorder_level ? qty(it.reorder_level) + ' ' + it.stock_unit : '–'}</b></div>
       ${(it.attr_schema ?? []).map((a: md.AttrDef) => html`<div class="kv"><span>${a.label}</span><b>${it.attributes?.[a.key] ?? '–'}${it.attributes?.[a.key] && a.unit ? ' ' + a.unit : ''}</b></div>`)}</div>
     ${it.description ? html`<p>${it.description}</p>` : ''}`}
@@ -97,6 +98,27 @@ async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
 }
 
 // ───────────────────────── Material types ─────────────────────────
+const n6 = (v: unknown) => (v == null || v === '' ? '' : String(+Number(v).toFixed(6)));
+/** The unit fields of a type form: BOM (stock) unit, purchase unit and its conversion, alternate unit and its conversion, purchase pack. */
+function unitFields(pre: string, units: { code: string; name: string }[], t: Record<string, any> | null, bomLocked: boolean): Raw {
+  const u = (id: string, sel: string | null | undefined, blank?: string) => html`<select id="${pre}${id}">${opts(units.map((x) => ({ id: x.code, label: `${x.name} (${x.code})` })), sel ?? '', blank)}</select>`;
+  return html`<fieldset><legend>Units</legend><div class="grid2">
+    <label>BOM unit <small>(the main unit: stock, BOMs and the plan count in it)</small>${bomLocked ? html`<input value="${t?.default_unit}" disabled /><small>Materials already count stock in ${t?.default_unit}, so it stays.</small>` : u('unit', t?.default_unit ?? 'PC')}</label>
+    <label>Purchase unit <small>(what vendors sell in; blank = the BOM unit)</small>${u('punit', t?.purchase_unit, 'Same as the BOM unit')}</label>
+    <label>BOM units in 1 purchase unit <small>(e.g. 1 KG of jersey = 3.5 M)</small><input id="${pre}pfac" inputmode="decimal" value="${n6(t?.purchase_factor)}" placeholder="1" /></label>
+    <label>Purchase in pack of <small>(purchase units; blank = any quantity)</small><input id="${pre}pack" inputmode="decimal" value="${n6(t?.purchase_pack)}" placeholder="e.g. 1000" /></label>
+    <label>Alternate unit <small>(another way to show quantities; optional)</small>${u('aunit', t?.alt_unit, 'None')}</label>
+    <label>Alternate units in 1 BOM unit <small>(e.g. 1 M = 1.0936 YD)</small><input id="${pre}afac" inputmode="decimal" value="${n6(t?.alt_factor)}" /></label></div></fieldset>`;
+}
+const readUnits = (pre: string) => ({ purchaseUnit: val(pre + 'punit') || null, purchaseFactor: val(pre + 'pfac') || (val(pre + 'punit') ? null : null), altUnit: val(pre + 'aunit') || null, altFactor: val(pre + 'afac') || null, purchasePack: val(pre + 'pack') || null });
+/** "Bought in KG: 1 KG = 3.5 M. Stock and BOMs in M. Also shown in YD: 1 M = 1.0936 YD. Bought in whole packs of 12 CONE (3 KG)." */
+export function unitsText(t: Record<string, any>): string {
+  const bom = t.default_unit, pu = t.purchase_unit ?? bom, pf = t.purchase_unit ? Number(t.purchase_factor) : 1;
+  const parts = [pu === bom ? `Bought, stocked and used in BOMs in ${bom}.` : `Bought in ${pu}: 1 ${pu} = ${n6(pf)} ${bom}. Stock and BOMs in ${bom}.`];
+  if (t.alt_unit) parts.push(`Also shown in ${t.alt_unit}: 1 ${bom} = ${n6(t.alt_factor)} ${t.alt_unit}.`);
+  if (t.purchase_pack) parts.push(`Bought in whole packs of ${n6(t.purchase_pack)} ${pu}${pu !== bom ? ` (${n6(Number(t.purchase_pack) * pf)} ${bom})` : ''}.`);
+  return parts.join(' ');
+}
 export async function typesView(): Promise<Raw> {
   const d = await read(async (db) => ({ types: await md.listMaterialTypes(db, uid()), units: await md.listUnits(db), manage: await can(db, uid(), 'mtype.manage', ANY), unit: await can(db, uid(), 'unit.create', ANY) }));
   if (!d.types.length && !d.manage) return denied('Material types', 'The kinds of material your business uses.', 'Your role cannot see material types.');
@@ -104,12 +126,14 @@ export async function typesView(): Promise<Raw> {
   const kinds = [...new Set(d.types.map((t) => t.kind))];
   return html`${head('Material types', 'A type decides what must be recorded for every material in it, so fabric always has a width and a GSM.', d.manage ? html`<button class="primary" data-act="ty-new">New type</button>` : undefined)}
   ${open.has('newtype') && d.manage ? html`<form class="card form" data-form="newtype"><h2>New material type</h2><div class="grid2"><label>Name<input id="ty-name" required placeholder="e.g. Lace" /></label><label>Short code<input id="ty-code" required placeholder="LACE" /></label>
-    <label>Group<select id="ty-kind">${md.KINDS.filter((k) => !['WIP', 'PROCESS'].includes(k)).map((k) => html`<option value="${k}">${KIND_LABEL[k]}</option>`)}</select></label><label>Counted in<select id="ty-unit">${opts(d.units.map((u) => ({ id: u.code, label: `${u.name} (${u.code})` })))}</select></label>
+    <label>Group<select id="ty-kind">${md.KINDS.filter((k) => !['WIP', 'PROCESS'].includes(k)).map((k) => html`<option value="${k}">${KIND_LABEL[k]}</option>`)}</select></label>
     <label>Tracking<select id="ty-track"><option value="LOT">By lot</option><option value="ROLL">By roll</option><option value="NONE">Not tracked</option></select></label><label>Code letters<input id="ty-prefix" maxlength="4" placeholder="LAC" /></label></div>
+    ${unitFields('ty-', d.units, null, false)}
     <label>What must be recorded <small>(one per line: name | number or text | unit | required)</small><textarea id="ty-attrs" rows="4" placeholder="Width|number|mm|required&#10;Colour|text"></textarea></label><div class="row"><button class="primary" type="submit">Save type</button><button type="button" data-act="ty-new">Cancel</button></div></form>` : ''}
-  <section class="split"><div class="card"><h2>Types</h2>${kinds.map((k) => html`<h3>${KIND_LABEL[k]}</h3><table class="mini"><tbody>${d.types.filter((t) => t.kind === k).map((t) => html`<tr class="pick ${t.id === st.typ ? 'on' : ''}" data-act="ty-pick" data-id="${t.id}" tabindex="0"><td><b>${t.name}</b><br><small>${(t.attr_schema as md.AttrDef[]).map((a) => a.label).join(' · ') || 'nothing extra'}</small></td><td class="r">${t.items} material${t.items === 1 ? '' : 's'}</td><td>${t.status === 'active' ? '' : chip('cancelled', 'switched off')}</td></tr>`)}</tbody></table>`)}</div>
-  <div class="card">${sel ? html`<h2>${sel.name} <span class="chip neutral">${sel.code}</span></h2><p class="sub">${KIND_LABEL[sel.kind]} · counted in ${sel.default_unit} · codes start ${sel.code_prefix}- · ${sel.items} material${sel.items === 1 ? '' : 's'}</p>
+  <section class="split"><div class="card"><h2>Types</h2>${kinds.map((k) => html`<h3>${KIND_LABEL[k]}</h3><table class="mini"><tbody>${d.types.filter((t) => t.kind === k).map((t) => html`<tr class="pick ${t.id === st.typ ? 'on' : ''}" data-act="ty-pick" data-id="${t.id}" tabindex="0"><td><b>${t.name}</b><br><small>${(t.attr_schema as md.AttrDef[]).map((a) => a.label).join(' · ') || 'nothing extra'}</small><br><small class="muted">${t.default_unit}${t.purchase_unit && t.purchase_unit !== t.default_unit ? ` · buy in ${t.purchase_unit}` : ''}${t.purchase_pack ? ` · packs of ${n6(t.purchase_pack)}` : ''}${t.alt_unit ? ` · also ${t.alt_unit}` : ''}</small></td><td class="r">${t.items} material${t.items === 1 ? '' : 's'}</td><td>${t.status === 'active' ? '' : chip('cancelled', 'switched off')}</td></tr>`)}</tbody></table>`)}</div>
+  <div class="card">${sel ? html`<h2>${sel.name} <span class="chip neutral">${sel.code}</span></h2><p class="sub">${KIND_LABEL[sel.kind]} · codes start ${sel.code_prefix}- · ${sel.items} material${sel.items === 1 ? '' : 's'}</p><p class="note">${unitsText(sel)}</p>
     ${d.manage ? html`<form class="form" data-form="edittype"><label>Name<input id="et-name" value="${sel.name}" /></label><label>Tracking<select id="et-track">${opts([{ id: 'LOT', label: 'By lot' }, { id: 'ROLL', label: 'By roll' }, { id: 'NONE', label: 'Not tracked' }], sel.tracking)}</select></label>
+      ${unitFields('et-', d.units, sel, sel.items > 0)}
       <label>What must be recorded <small>(name | number or text | unit | required)</small><textarea id="et-attrs" rows="5">${md.attrsToText(sel.attr_schema)}</textarea></label><p class="sub">New rules apply to new and edited materials; existing ones keep what they have.</p>
       <div class="row"><button class="primary" type="submit">Save</button><button type="button" data-act="ty-toggle" data-id="${sel.status === 'active' ? 'inactive' : 'active'}">${sel.status === 'active' ? 'Switch off' : 'Switch back on'}</button></div></form>`
       : html`<ul>${(sel.attr_schema as md.AttrDef[]).map((a) => html`<li>${a.label} <small>${a.type}${a.unit ? ', ' + a.unit : ''}${a.required ? ', required' : ''}</small></li>`)}</ul>`}` : html`<p class="empty">Pick a type to see what it records.</p>`}
@@ -244,10 +268,10 @@ export async function onSubmit(form: string, f?: HTMLElement, ev?: SubmitEvent):
     }
     case 'mat-off': { const v = await verOf('item', st.mat); const r = await act('Switched off', (c) => md.setMaterialActive(c, { itemId: st.mat, expectedVersion: v, active: false, reason: val('mat-reason') })); if (r) { open.delete('matoff'); await R.render(); } return true; }
     case 'newtype': {
-      const r = await act('Material type added', async (c) => md.createMaterialType(c, { code: val('ty-code'), name: val('ty-name'), kind: val('ty-kind'), defaultUnit: val('ty-unit'), tracking: val('ty-track'), prefix: val('ty-prefix') || undefined, attrs: md.parseAttrs((document.getElementById('ty-attrs') as HTMLTextAreaElement).value) }));
+      const r = await act('Material type added', async (c) => md.createMaterialType(c, { ...readUnits('ty-'), code: val('ty-code'), name: val('ty-name'), kind: val('ty-kind'), defaultUnit: val('ty-unit'), tracking: val('ty-track'), prefix: val('ty-prefix') || undefined, attrs: md.parseAttrs((document.getElementById('ty-attrs') as HTMLTextAreaElement).value) }));
       if (r) { open.delete('newtype'); st.typ = r.id; await R.render(); } return true;
     }
-    case 'edittype': await act('Saved', async (c) => md.updateMaterialType(c, { id: st.typ, name: val('et-name'), tracking: val('et-track'), attrs: md.parseAttrs((document.getElementById('et-attrs') as HTMLTextAreaElement).value) })); return true;
+    case 'edittype': await act('Saved', async (c) => md.updateMaterialType(c, { ...readUnits('et-'), defaultUnit: val('et-unit') || undefined, id: st.typ, name: val('et-name'), tracking: val('et-track'), attrs: md.parseAttrs((document.getElementById('et-attrs') as HTMLTextAreaElement).value) })); return true;
     case 'newunit': { const r = await act('Unit added', (c) => admin.createUnit(c, { code: val('un-code').toUpperCase(), name: val('un-name'), precision: Number(val('un-prec')) })); if (r) await R.render(); return true; }
     case 'newparty': {
       const role = roleNow();

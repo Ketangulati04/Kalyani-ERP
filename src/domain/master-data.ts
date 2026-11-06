@@ -41,7 +41,23 @@ export function checkAttrs(schema: AttrDef[], given: Record<string, unknown> = {
 }
 
 // ───────────────────────── Material types ─────────────────────────
-export async function createMaterialType(ctx: Ctx, i: { code: string; name: string; kind: string; defaultUnit: string; tracking?: string; prefix?: string; attrs?: AttrDef[] }) {
+/**
+ * Units of a type. defaultUnit is the BOM unit, the main unit for stock. purchaseFactor = BOM units in one purchase unit;
+ * altFactor = alternate units in one BOM unit; purchasePack = purchase units in one pack (buy whole packs).
+ */
+export type TypeUnits = { purchaseUnit?: string | null; purchaseFactor?: string | number | null; altUnit?: string | null; altFactor?: string | number | null; purchasePack?: string | number | null };
+const POS = /^\d{1,9}(\.\d{1,6})?$/;
+async function checkUnits(db: Db, bomUnit: string, u: TypeUnits) {
+  const unitOk = async (c: string, what: string) => { if (!(await db.query('SELECT 1 FROM unit WHERE code=$1', [c])).rowCount) throw badRequest(`${what}: unknown unit ${c}`); };
+  const num = (v: unknown, what: string) => { const s = String(v ?? '').trim(); if (!POS.test(s) || Number(s) <= 0) throw badRequest(`${what}: a number above zero, up to 6 decimals`); return s; };
+  let purchaseUnit = u.purchaseUnit || null, purchaseFactor = null as string | null, altUnit = u.altUnit || null, altFactor = null as string | null, purchasePack = null as string | null;
+  if (purchaseUnit) { await unitOk(purchaseUnit, 'Purchase unit'); purchaseFactor = purchaseUnit === bomUnit ? '1' : num(u.purchaseFactor, `How many ${bomUnit} in one ${purchaseUnit}`); }
+  if (altUnit) { await unitOk(altUnit, 'Alternate unit'); if (altUnit === bomUnit) throw badRequest('The alternate unit must differ from the BOM unit'); altFactor = num(u.altFactor, `How many ${altUnit} in one ${bomUnit}`); }
+  if (u.purchasePack != null && String(u.purchasePack).trim() !== '') purchasePack = num(u.purchasePack, 'Purchase pack');
+  return { purchaseUnit, purchaseFactor, altUnit, altFactor, purchasePack };
+}
+
+export async function createMaterialType(ctx: Ctx, i: TypeUnits & { code: string; name: string; kind: string; defaultUnit: string; tracking?: string; prefix?: string; attrs?: AttrDef[] }) {
   await assertCan(ctx.db, ctx.actor.id, 'mtype.manage', ANY);
   const code = i.code.trim().toUpperCase();
   if (!/^[A-Z0-9-]{2,12}$/.test(code)) throw badRequest('Type code: 2–12 letters, digits or dashes');
@@ -50,20 +66,32 @@ export async function createMaterialType(ctx: Ctx, i: { code: string; name: stri
   if (!(await ctx.db.query('SELECT 1 FROM unit WHERE code=$1', [i.defaultUnit])).rowCount) throw badRequest(`Unknown unit ${i.defaultUnit}`);
   if ((await ctx.db.query('SELECT 1 FROM material_type WHERE code=$1 OR lower(name)=lower($2)', [code, i.name.trim()])).rowCount) throw badRequest('A material type with this code or name already exists');
   const prefix = (i.prefix || code.slice(0, 3)).toUpperCase();
+  const u = await checkUnits(ctx.db, i.defaultUnit, i);
   const r = await ctx.db.query(
-    `INSERT INTO material_type(code,name,kind,default_unit,tracking,attr_schema,code_prefix,created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-    [code, i.name.trim(), i.kind, i.defaultUnit, i.tracking ?? 'LOT', JSON.stringify(i.attrs ?? []), prefix, ctx.actor.id]);
+    `INSERT INTO material_type(code,name,kind,default_unit,tracking,attr_schema,code_prefix,created_by,purchase_unit,purchase_factor,alt_unit,alt_factor,purchase_pack) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+    [code, i.name.trim(), i.kind, i.defaultUnit, i.tracking ?? 'LOT', JSON.stringify(i.attrs ?? []), prefix, ctx.actor.id, u.purchaseUnit, u.purchaseFactor, u.altUnit, u.altFactor, u.purchasePack]);
   await audit(ctx, { action: 'mtype.create', entityType: 'material_type', entityId: r.rows[0].id, after: r.rows[0] });
   return r.rows[0];
 }
 
-export async function updateMaterialType(ctx: Ctx, i: { id: string; name?: string; attrs?: AttrDef[]; status?: 'active' | 'inactive'; tracking?: string }) {
+/** Change a type. Its BOM (stock) unit can only change while no material uses the type; purchase and alternate units and the pack can change any time. */
+export async function updateMaterialType(ctx: Ctx, i: TypeUnits & { id: string; name?: string; attrs?: AttrDef[]; status?: 'active' | 'inactive'; tracking?: string; defaultUnit?: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'mtype.manage', ANY);
   const t = (await ctx.db.query('SELECT * FROM material_type WHERE id=$1 FOR UPDATE', [i.id])).rows[0];
   if (!t) throw notFound('Material type');
+  const bom = i.defaultUnit || t.default_unit;
+  if (bom !== t.default_unit) {
+    if (!(await ctx.db.query('SELECT 1 FROM unit WHERE code=$1', [bom])).rowCount) throw badRequest(`Unknown unit ${bom}`);
+    if ((await ctx.db.query('SELECT 1 FROM item WHERE material_type_id=$1', [t.id])).rowCount) throw invalidState(`Materials of this type already count stock in ${t.default_unit}, so the BOM unit cannot change`);
+  }
+  const unitsGiven = ['purchaseUnit', 'purchaseFactor', 'altUnit', 'altFactor', 'purchasePack'].some((k) => (i as Record<string, unknown>)[k] !== undefined);
+  const u = unitsGiven ? await checkUnits(ctx.db, bom, {
+    purchaseUnit: i.purchaseUnit === undefined ? t.purchase_unit : i.purchaseUnit, purchaseFactor: i.purchaseFactor === undefined ? t.purchase_factor : i.purchaseFactor,
+    altUnit: i.altUnit === undefined ? t.alt_unit : i.altUnit, altFactor: i.altFactor === undefined ? t.alt_factor : i.altFactor, purchasePack: i.purchasePack === undefined ? t.purchase_pack : i.purchasePack,
+  }) : { purchaseUnit: t.purchase_unit, purchaseFactor: t.purchase_factor, altUnit: t.alt_unit, altFactor: t.alt_factor, purchasePack: t.purchase_pack };
   const r = await ctx.db.query(
-    `UPDATE material_type SET name=$2, attr_schema=$3, status=$4, tracking=$5 WHERE id=$1 RETURNING *`,
-    [i.id, i.name?.trim() || t.name, JSON.stringify(i.attrs ?? t.attr_schema), i.status ?? t.status, i.tracking ?? t.tracking]);
+    `UPDATE material_type SET name=$2, attr_schema=$3, status=$4, tracking=$5, default_unit=$6, purchase_unit=$7, purchase_factor=$8, alt_unit=$9, alt_factor=$10, purchase_pack=$11 WHERE id=$1 RETURNING *`,
+    [i.id, i.name?.trim() || t.name, JSON.stringify(i.attrs ?? t.attr_schema), i.status ?? t.status, i.tracking ?? t.tracking, bom, u.purchaseUnit, u.purchaseFactor, u.altUnit, u.altFactor, u.purchasePack]);
   await audit(ctx, { action: 'mtype.update', entityType: 'material_type', entityId: i.id, before: t, after: r.rows[0] });
   return r.rows[0];
 }
@@ -75,6 +103,19 @@ export async function listMaterialTypes(db: Db, userId: string) {
             (SELECT count(*) FROM item i WHERE i.material_type_id=t.id AND i.status='active')::int AS active_items
        FROM material_type t ORDER BY t.kind, t.name`)).rows;
 }
+/** Buying units of items, from their type: the purchase unit and how many stock units it holds, the pack, and the step (stock units in one pack). */
+export async function itemUnits(db: Db, itemIds: string[]) {
+  const rows = (await db.query(
+    `SELECT i.id, i.code, i.stock_unit, t.purchase_unit, t.purchase_factor::float AS purchase_factor, t.alt_unit, t.alt_factor::float AS alt_factor, t.purchase_pack::float AS purchase_pack
+       FROM item i LEFT JOIN material_type t ON t.id=i.material_type_id WHERE i.id = ANY($1::uuid[])`, [itemIds])).rows;
+  return new Map(rows.map((r) => {
+    const pu = r.purchase_unit ?? r.stock_unit, pf = r.purchase_unit ? r.purchase_factor : 1;
+    return [r.id as string, { code: r.code as string, stockUnit: r.stock_unit as string, purchaseUnit: pu as string, purchaseFactor: pf as number, altUnit: r.alt_unit as string | null, altFactor: r.alt_factor as number | null, pack: r.purchase_pack as number | null, step: r.purchase_pack ? r.purchase_pack * pf : null }];
+  }));
+}
+export type ItemUnits = NonNullable<Awaited<ReturnType<typeof itemUnits>> extends Map<string, infer V> ? V : never>;
+/** Round a quantity (stock units) up to whole packs. */
+export const toPacks = (qty: number, step: number | null) => (step ? Math.ceil(qty / step - 1e-9) * step : qty);
 export async function listUnits(db: Db) { return (await db.query('SELECT * FROM unit ORDER BY code')).rows; }
 
 async function nextCode(db: Db, table: 'item' | 'partner', prefix: string): Promise<string> {
