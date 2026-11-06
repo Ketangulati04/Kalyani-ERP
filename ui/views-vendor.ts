@@ -29,13 +29,14 @@ export async function ordersView(): Promise<Raw> {
   const waiting = orders.filter((o) => o.status === 'released').length;
   const card = (o: Row) => {
     const openNow = st.open === o.id; const canAct = ['released', 'acknowledged', 'partial_receipt'].includes(o.status);
-    const lines = html`<table class="mini"><thead><tr><th>#</th><th>Material</th><th class="r">Ordered</th><th class="r">Received</th><th>We need it by</th><th>You deliver by</th></tr></thead><tbody>${(o.lines as Row[]).map((l) => html`<tr>
-      <td>${l.line_no}</td><td><b class="mono">${l.code}</b><br><small>${l.name}</small></td><td class="r">${qty(l.qty)} ${l.unit}<br><small>${money(l.rate)} / ${l.unit}</small></td><td class="r">${qty(l.received_qty)}</td><td>${l.due_date ?? '–'}</td>
-      <td>${canAct && openNow ? html`<input type="date" data-vpdate="${l.id}" value="${l.promised_date ?? l.due_date ?? ''}" aria-label="Delivery date line ${l.line_no}" />` : l.promised_date ?? '–'}</td></tr>`)}</tbody></table>`;
+    const lines = html`<ul class="app-list">${(o.lines as Row[]).map((l) => html`<li>
+      <div><b class="mono">${l.code}</b> <small>${l.name}</small></div>
+      <div class="app-kv"><span>${qty(l.qty)} ${l.unit} × ${money(l.rate)}</span><span>Received ${qty(l.received_qty)}</span></div>
+      <div class="app-kv"><span>Need by <b>${l.due_date ?? '–'}</b></span><span>${canAct && openNow ? html`<label class="inline">You deliver by <input type="date" data-vpdate="${l.id}" value="${l.promised_date ?? l.due_date ?? ''}" aria-label="Delivery date line ${l.line_no}" /></label>` : html`You deliver by <b>${l.promised_date ?? '–'}</b>`}</span></div></li>`)}</ul>`;
     const form = canAct && openNow ? html`<form class="form" data-form="vp-order" data-id="${o.id}" data-status="${o.status}"><label>${o.status === 'released' ? 'Note to the buyer (optional)' : 'Update for the buyer'}<input id="vp-note-${o.id}" placeholder="${o.status === 'released' ? 'e.g. dyeing starts Monday' : 'e.g. 60% knitted, dispatch Friday'}" /></label>
       ${o.status !== 'released' ? html`<label class="chk"><input type="checkbox" id="vp-disp-${o.id}" /> Dispatched</label>` : ''}<div class="row"><button class="primary" type="submit">${o.status === 'released' ? 'Accept order' : 'Send update'}</button><button type="button" data-act="vp-open" data-id="${o.id}">Cancel</button></div></form>` : '';
     const hist = (o.updates as Row[]).length ? html`<ul class="timeline">${(o.updates as Row[]).map((u) => html`<li><b>${u.kind === 'accepted' ? 'Accepted' : u.kind === 'dates' ? 'Delivery dates changed' : u.kind === 'dispatched' ? 'Dispatched' : 'Update'}</b>${u.note ? ': ' + u.note : ''}${(u.dates as Row[]).length ? html` <small>(${(u.dates as Row[]).map((d) => `line ${d.line} → ${d.to}`).join(', ')})</small>` : ''} <small>${when(u.at)} · ${u.who ?? ''}</small></li>`)}</ul>` : '';
-    return html`<section class="card"><div class="row between"><h2><span class="mono">${o.number}</span> ${chipOf(PO_STATE, o.status)}</h2><div class="row"><b>${money(o.total)}</b>${canAct && !openNow ? html`<button class="${o.status === 'released' ? 'primary' : ''}" data-act="vp-open" data-id="${o.id}">${o.status === 'released' ? 'Accept…' : 'Update…'}</button>` : ''}</div></div>${lines}${form}${hist}</section>`;
+    return html`<section class="card"><div class="app-row"><h2 class="mono">${o.number}</h2><b>${money(o.total)}</b></div><div class="app-row">${chipOf(PO_STATE, o.status)}${canAct && !openNow ? html`<button class="sm ${o.status === 'released' ? 'primary' : ''}" data-act="vp-open" data-id="${o.id}">${o.status === 'released' ? 'Accept order' : 'Send update'}</button>` : ''}</div>${lines}${form}${hist}</section>`;
   };
   return html`${head(`Orders · ${v.name}`, 'Purchase orders from Kalyani to you. Accept each new order with the date you can deliver, and keep the buyer posted: progress, new dates, dispatch.')}
     <section class="card crm-sum"><div class="crm-k"><span>Waiting for you to accept</span><b class="${waiting ? 'warn-t' : ''}">${waiting}</b></div><div class="crm-k"><span>Open</span><b>${orders.filter((o) => ['acknowledged', 'partial_receipt'].includes(o.status)).length}</b></div><div class="crm-k"><span>Received in full</span><b>${orders.filter((o) => o.status === 'completed').length}</b></div></section>
@@ -46,13 +47,13 @@ export async function materialsView(): Promise<Raw> {
   const { v, ok } = await me(); if (!v || !ok) return denied('Materials and prices', 'What you supply.', 'This sign-in is not a vendor.');
   const list = await read((db) => vp.vendorMaterials(db, uid())) as Row[];
   return html`${head('Materials and prices', 'What you supply to Kalyani and the price agreed today. Ask for a new price from a date with a reason and your quotation; the buyer approves it before it applies.')}
-    <section class="card">${list.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Material</th><th>For</th><th class="r">Price today</th><th>Asked for</th><th></th></tr></thead><tbody>${list.map((m) => { const key = `${m.item_id}|${m.kind}|${m.process ?? ''}`; return html`<tr>
-      <td><b class="mono">${m.code}</b><br><small>${m.name}</small></td><td>${m.kind === 'job' ? html`<span class="chip warn">Job work</span> ${m.process}` : html`<span class="chip neutral">Supply</span>`}</td>
-      <td class="r">${m.current_rate ? html`<b>${money(m.current_rate)}</b> / ${m.unit}` : '–'}</td><td>${m.pending ? html`<span class="chip warn">${money(m.pending.rate)} from ${m.pending.from}, waiting</span>` : '–'}</td>
-      <td>${m.pending ? '' : html`<button class="sm" data-act="vp-price" data-id="${key}">Ask for a new price</button>`}</td></tr>
-      ${st.priceFor === key ? html`<tr><td colspan="5"><form class="form" data-form="vp-price" data-id="${key}"><div class="grid2"><label>New price (₹ / ${m.unit})<input id="vp-rate" inputmode="decimal" required /></label><label>From<input id="vp-from" type="date" value="${todayIso()}" required /></label>
-        <label>Why <small>(the buyer sees this)</small><input id="vp-why" required placeholder="e.g. yarn price up 5%" /></label><label>Quotation <small>(image or PDF, optional)</small><input id="vp-quote" type="file" accept="image/*,application/pdf" /></label></div>
-        <div class="row"><button class="primary" type="submit">Send request</button><button type="button" data-act="vp-price" data-id="">Cancel</button></div></form></td></tr>` : ''}`; })}</tbody></table></div>` : html`<p class="empty">No agreed prices yet.</p>`}</section>`;
+    <section class="card">${list.length ? html`<ul class="app-list">${list.map((m) => { const key = `${m.item_id}|${m.kind}|${m.process ?? ''}`; return html`<li>
+      <div class="app-row"><div><b class="mono">${m.code}</b><br><small>${m.name}</small></div>${m.kind === 'job' ? html`<span class="chip warn">Job work · ${m.process}</span>` : html`<span class="chip neutral">Supply</span>`}</div>
+      <div class="app-kv"><span>Price today</span><span>${m.current_rate ? html`<b>${money(m.current_rate)}</b> / ${m.unit}` : '–'}</span></div>
+      ${m.pending ? html`<div><span class="chip warn">You asked ${money(m.pending.rate)} from ${m.pending.from} · waiting</span></div>` : st.priceFor === key ? '' : html`<button class="sm" data-act="vp-price" data-id="${key}">Ask for a new price</button>`}
+      ${st.priceFor === key ? html`<form class="form" data-form="vp-price" data-id="${key}"><label>New price (₹ / ${m.unit})<input id="vp-rate" inputmode="decimal" required /></label><label>From<input id="vp-from" type="date" value="${todayIso()}" required /></label>
+        <label>Why <small>(the buyer sees this)</small><input id="vp-why" required placeholder="e.g. yarn price up 5%" /></label><label>Quotation <small>(image or PDF, optional)</small><input id="vp-quote" type="file" accept="image/*,application/pdf" /></label>
+        <div class="row"><button class="primary" type="submit">Send request</button><button type="button" data-act="vp-price" data-id="">Cancel</button></div></form>` : ''}</li>`; })}</ul>` : html`<p class="empty">No agreed prices yet.</p>`}</section>`;
 }
 
 export async function courierView(): Promise<Raw> {
@@ -67,14 +68,16 @@ export async function courierView(): Promise<Raw> {
       <label>Colour or shade <small>(optional)</small><input id="vp-colour" placeholder="Navy, 3 shades" /></label><label>Photo <small>(optional)</small><input id="vp-photo" type="file" accept="image/*" /></label></div>
       <label>What is in it<input id="vp-desc" required placeholder="e.g. lab dips for navy, shades A, B and C" /></label>
       <div class="row"><button class="primary" type="submit">Send details</button><button type="button" data-act="vp-open" data-id="">Cancel</button></div></form>` : ''}
-    <section class="card">${d.parcels.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>No.</th><th>What</th><th>Courier</th><th>Sent</th><th>State</th><th>Our answer</th></tr></thead><tbody>${d.parcels.map((p) => html`<tr>
-      <td class="mono">${p.number}</td><td>${vp.PURPOSES[p.purpose]}<br><small>${p.description}${p.colour ? ' · ' + p.colour : ''}${p.po_number ? ' · ' + p.po_number : ''}${p.item_code ? ' · ' + p.item_code : ''}</small>${p.has_photo ? html` <button class="sm ghost" data-act="vp-photo" data-id="${p.id}">Photo</button>` : ''}</td>
-      <td>${p.courier}${p.tracking_no ? html`<br><small class="mono">${p.tracking_no}</small>` : ''}</td><td>${p.sent_on}</td><td>${chipOf(PCL_STATE, p.status)}</td><td>${p.response ?? '–'}</td></tr>`)}</tbody></table></div>` : html`<p class="empty">No parcels yet.</p>`}</section>${viewer()}`;
+    <section class="card">${d.parcels.length ? html`<ul class="app-list">${d.parcels.map((p) => html`<li>
+      <div class="app-row"><b>${vp.PURPOSES[p.purpose]}</b>${chipOf(PCL_STATE, p.status)}</div>
+      <small>${p.description}${p.colour ? ' · ' + p.colour : ''}${p.po_number ? ' · ' + p.po_number : ''}${p.item_code ? ' · ' + p.item_code : ''}</small>
+      <div class="app-kv"><span class="mono">${p.number}</span><span>${p.courier}${p.tracking_no ? html` · <span class="mono">${p.tracking_no}</span>` : ''} · ${p.sent_on}</span></div>
+      ${p.response ? html`<div><small class="muted">Kalyani:</small> ${p.response}</div>` : ''}${p.has_photo ? html`<button class="sm ghost" data-act="vp-photo" data-id="${p.id}">Photo</button>` : ''}</li>`)}</ul>` : html`<p class="empty">No parcels yet.</p>`}</section>${viewer()}`;
 }
 
 function threadView(msgs: Row[], mine: 'vendor' | 'company', partnerId?: string): Raw {
   return html`<div class="vp-thread" id="vp-thread">${msgs.length ? msgs.map((m) => html`<div class="vp-msg ${m.side === mine ? 'me' : m.side}"><div class="vp-bubble">${m.side === 'bot' ? html`<small class="muted">Assistant</small><br>` : m.side !== mine ? html`<small class="muted">${m.who ?? ''}</small><br>` : ''}${m.body}${m.has_image ? html`<br><button class="sm ghost" data-act="vp-img" data-id="${m.id}">Picture</button>` : ''}<br><small class="muted">${when(m.created_at)}</small></div></div>`) : html`<p class="empty">No messages yet.</p>`}</div>
-    <form class="row vp-send" data-form="vp-msg" data-partner="${partnerId ?? ''}"><input id="vp-body" placeholder="${mine === 'vendor' ? 'Type a message, or ask: pending orders, my prices, my samples' : 'Reply to the vendor'}" style="flex:1;min-width:180px" aria-label="Message" />
+    <form class="row vp-send" data-form="vp-msg" data-partner="${partnerId ?? ''}"><input id="vp-body" placeholder="${mine === 'vendor' ? 'Message, or ask: pending orders' : 'Reply to the vendor'}" style="flex:1;min-width:0" aria-label="Message" />
       <label class="sm" style="cursor:pointer" title="Add a picture"><input id="vp-pic" type="file" accept="image/*" hidden /><span class="link">+ picture</span></label><button class="primary" type="submit">Send</button></form>`;
 }
 export async function chatView(): Promise<Raw> {

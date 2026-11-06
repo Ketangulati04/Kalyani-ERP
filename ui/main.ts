@@ -25,6 +25,7 @@ import * as MX from './views-masters.js';
 import * as CT from './views-catalog.js';
 import * as RT from './views-rates.js';
 import * as AP from './views-approvals.js';
+import * as VPD from '../src/domain/vendor-portal.js';
 import * as VP from './views-vendor.js';
 import * as BM from './views-bom.js';
 import * as BK from './views-bulk.js';
@@ -311,6 +312,25 @@ function shell(content: Raw): string {
   </div>`.s;
 }
 
+/** A vendor's people get the vendor app as a phone app: app bar, the screen, tabs along the bottom. */
+const APP_TABS: Record<string, string> = { vorders: 'Orders', vmaterials: 'Prices', vcourier: 'Courier', vchat: 'Messages' };
+let appBadges: Record<string, number> = {};
+function phoneShell(content: Raw): string {
+  const me = PEOPLE[S.user] ?? { name: S.user, role: '' };
+  const company = me.role.split(' · ')[1] ?? 'Vendor app';
+  const title = S.view === 'account' ? 'My account' : APP_TABS[S.view] ?? 'Vendor app';
+  return html`<div class="phone-stage">
+    <div class="phone-demo"><label class="actor"><span>Demo: switch person</span>
+      <select id="who" aria-label="Switch person (demo shortcut)">${ORDER.filter((k) => K.world.actors[k]).map((k) => html`<option value="${k}" ${k === S.user ? raw('selected') : ''}>${PEOPLE[k].role.split(' · ')[0]} — ${PEOPLE[k].name}</option>`)}</select></label></div>
+    <div class="phone" role="application" aria-label="Kalyani vendor app">
+      <header class="app-bar"><span class="app-mark">K</span><div class="app-title"><b>${title}</b><small>${company}</small></div>
+        <button class="app-me ${S.view === 'account' ? 'on' : ''}" data-view="account" title="My account">${initials(me.name)}</button>
+        <button class="app-out" data-act="signout" title="Sign out" aria-label="Sign out">${raw('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h4v16h-4 M10 8l-4 4 4 4 M6 12h10"/></svg>')}</button></header>
+      <main id="main" class="app-body" aria-live="polite">${S.mustChange ? html`<div class="pending"><b>Choose a new password to continue</b></div>` : ''}${content}</main>
+      <nav class="app-tabs" aria-label="Vendor app">${Object.entries(APP_TABS).map(([id, label]) => html`<a href="#${id}" data-view="${id}" class="${S.view === id ? 'on' : ''}" ${S.view === id ? raw('aria-current="page"') : ''}>${icon(id)}<span>${label}</span>${appBadges[id] ? html`<i class="app-dot">${appBadges[id]}</i>` : ''}</a>`)}</nav>
+    </div></div>`.s;
+}
+
 function loginScreen(error = ''): string {
   const users = ORDER.filter((k) => K.world.actors[k]);
   return html`
@@ -370,7 +390,13 @@ async function render() {
   // a vendor's people only ever see the vendor app (and their own account)
   if (vis.vendor && !['vorders', 'vmaterials', 'vcourier', 'vchat', 'account'].includes(S.view)) S.view = 'vorders';
   const content = await VIEWS[S.view]().catch((e) => html`<div class="card"><h2>Something went wrong</h2><p class="note">${(e as Error).message}</p></div>`);
-  $('#app').innerHTML = shell(content);
+  document.body.classList.toggle('phone-mode', vis.vendor);
+  if (vis.vendor) appBadges = await read(async (db) => ({
+    vorders: (await VPD.vendorOrders(db, uid())).filter((o) => o.status === 'released').length,
+    vcourier: (await VPD.listParcels(db, uid())).filter((p) => p.status === 'resubmit').length,
+  })).catch(() => ({}));
+  $('#app').innerHTML = vis.vendor ? phoneShell(content) : shell(content);
+  if (vis.vendor) { const t = document.getElementById('vp-thread'); if (t) t.scrollTop = t.scrollHeight; }
   window.scrollTo(0, keep.y);
   if (keep.f && !keep.f.startsWith('ag-')) (document.getElementById(keep.f) as HTMLElement | null)?.focus();
   void AG.sync();
