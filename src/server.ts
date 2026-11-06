@@ -15,6 +15,7 @@ import * as bom from './domain/bom.js';
 import * as bulk from './domain/bulk.js';
 import * as catalog from './domain/catalog.js';
 import * as combo from './domain/combo.js';
+import * as levels from './domain/stock-levels.js';
 import * as plan from './domain/planning.js';
 import * as prod from './domain/production.js';
 import { startDailyPlan } from './jobs/daily-plan.js';
@@ -103,6 +104,10 @@ export async function buildServer(pool: Pool): Promise<FastifyInstance> {
   const qs = (r: { query: unknown }) => r.query as Record<string, string | undefined>;
   app.get('/api/material-types', read((db, a) => mdata.listMaterialTypes(db, a.id)));
   app.get('/api/materials', read((db, a, r) => mdata.listMaterials(db, a.id, { q: qs(r).q, typeId: qs(r).type, status: qs(r).status })));
+  app.get('/api/stock-levels', read((db, a) => levels.stockLevels(db, a.id)));
+  cmd('/api/materials/:id/colours', 'item.colours', z.object({ colours: z.array(z.string()).min(1) }), (c, b, p) => levels.addColours(c, { itemId: p.id, colours: b.colours }));
+  cmd('/api/materials/:id/attach-colour', 'item.attach_colour', z.object({ baseId: id, colour: z.string() }), (c, b, p) => levels.attachColour(c, { itemId: p.id, ...b }));
+  cmd('/api/materials/:id/levels', 'item.levels', z.object({ expectedVersion: ver, minStock: z.string().nullish(), reorderLevel: z.string().nullish(), reorderQty: z.string().nullish() }), (c, b, p) => levels.setStockLevels(c, { itemId: p.id, ...b }));
   app.get('/api/materials/:id', read((db, a, r) => mdata.getMaterial(db, a.id, (r.params as { id: string }).id)));
   cmd('/api/material-types', 'mtype.manage', z.object({ code: z.string(), name: z.string(), kind: z.string(), defaultUnit: z.string(), tracking: z.string().optional(), prefix: z.string().optional(), attrs: z.array(z.object({ key: z.string(), label: z.string(), type: z.enum(['number', 'text']), unit: z.string().optional(), required: z.boolean().optional() })).optional() }), (c, b) => mdata.createMaterialType(c, b), true);
   cmd('/api/materials', 'item.create', z.object({ typeId: id, name: z.string(), code: z.string().optional(), unit: z.string().optional(), description: z.string().optional(), hsnCode: z.string().optional(), gstRate: z.string().optional(), reorderLevel: z.string().optional(), attributes: z.record(z.string(), z.unknown()).optional() }), (c, b) => mdata.createMaterial(c, b), true);

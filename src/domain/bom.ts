@@ -8,6 +8,7 @@ import { assertCan, assertIndependent, visibleSites } from '../core/permissions.
 import { audit } from '../core/audit.js';
 import { badRequest, forbidden, invalidState, notFound, staleVersion } from '../core/errors.js';
 import { ARTICLE_STATUS, COMMODITIES, PACKINGS, packPcs, fillEans, getColours } from './catalog.js';
+import { isBase } from './stock-levels.js';
 
 const ANY = { anySite: true } as const;
 export const SECTIONS = ['FABRIC', 'TRIM', 'CUP', 'PACKING', 'PROCESS', 'WIP'] as const;
@@ -353,6 +354,7 @@ export async function saveBomLines(ctx: Ctx, i: { bomId: string; expectedRev: nu
     if (!it) throw notFound(`${at}: material`);
     if (it.status !== 'active') throw invalidState(`${at}: ${it.code} is ${it.status}; only approved materials can go in a BOM`);
     if (it.kind === 'FG' || own.has(it.id)) throw badRequest(`${at}: ${it.code} is a finished garment, not a material`);
+    if (await isBase(ctx.db, it.id)) throw badRequest(`${at}: ${it.code} comes in colours. Pick the colour (a line can be limited to the garment colours that use it)`);
     if (!NUM.test(String(l.qty ?? '').trim()) || num(l.qty) <= 0) throw badRequest(`${at}: quantity per piece must be a positive number`);
     if (l.wastagePct && (!NUM.test(l.wastagePct) || num(l.wastagePct) > 100)) throw badRequest(`${at}: wastage is 0 to 100 %`);
     const sz = l.sizes?.length ? l.sizes : null, co = l.colours?.length ? l.colours : null;

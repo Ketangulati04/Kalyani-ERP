@@ -7,6 +7,7 @@ import { nextNumber } from '../core/numbering.js';
 import { lineAmount, qAdd, qGt, qLt, qSub } from '../core/qty.js';
 import { currentRate } from './masters.js';
 import { itemUnits } from './master-data.js';
+import { isBase } from './stock-levels.js';
 
 const RECEIVABLE = ['released', 'acknowledged', 'partial_receipt'];
 const AMENDABLE = ['released', 'acknowledged', 'partial_receipt'];
@@ -45,6 +46,7 @@ async function buildLines(ctx: Ctx, partnerId: string, lines: PoLineInput[]) {
     const it = (await ctx.db.query('SELECT id, code, status, stock_unit FROM item WHERE id=$1', [l.itemId])).rows[0];
     if (!it) throw notFound('Item');
     if (it.status !== 'active') throw invalidState(`Item ${it.code} is ${it.status}; only released items can be purchased`);
+    if (await isBase(ctx.db, it.id)) throw badRequest(`Item ${n + 1}: ${it.code} comes in colours. Order the colour you need`);
     // bought in whole packs: the quantity (in the stock unit) must fill whole packs of the purchase unit
     const u = units.get(l.itemId);
     if (u?.step) {

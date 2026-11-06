@@ -5,10 +5,12 @@ import * as masters from '../src/domain/masters.js';
 import * as admin from '../src/domain/admin.js';
 import { can } from '../src/core/permissions.js';
 import { bulkBar } from './views-bulk.js';
+import * as lv from '../src/domain/stock-levels.js';
+import * as cat from '../src/domain/catalog.js';
 
 const ANY = { anySite: true } as const;
 const st = {
-  matQ: '', matType: '', matStatus: '', mat: '', newType: '', draft: {} as Record<string, string>, typ: '', unitForm: false,
+  matQ: '', matType: '', matStatus: '', mat: '', lvl: '' as '' | 'below_msl' | 'reorder', newType: '', draft: {} as Record<string, string>, typ: '', unitForm: false,
   q: { vendor: '' } as Record<string, string>, vtype: '' as '' | 'purchase' | 'subcontract', stat: { vendor: '' } as Record<string, string>, sel: { vendor: '' } as Record<string, string>,
   importRes: null as null | { created: number; errors: { row: number; message: string }[]; dryRun: boolean; what: string },
 };
@@ -40,6 +42,52 @@ function importBox(kind: 'materials' | 'parties', sample: string, header: string
 }
 
 // ───────────────────────── Materials ─────────────────────────
+// ── stock levels: MSL, reorder level and reorder quantity, for a base material (all colours added up) and each colour ──
+type Lv = NonNullable<Awaited<ReturnType<typeof lv.stockLevels>>>[number];
+type LvRow = Lv | Lv['colours'][number];
+const LV_TONE: Record<string, [string, string]> = { below_msl: ['bad', 'Below MSL'], reorder: ['warn', 'Reorder'], ok: ['ok', 'OK'], unset: ['neutral', 'No levels'] };
+const lvChip = (s?: string) => (s ? html`<span class="chip ${LV_TONE[s][0]}">${LV_TONE[s][1]}</span>` : '');
+const lvBase = (levels: Lv[], id: string) => levels.find((x) => x.id === id && x.base);
+const lvOf = (levels: Lv[], id: string): LvRow | undefined => levels.find((x) => x.id === id) ?? levels.flatMap((x) => x.colours).find((x) => x.id === id);
+const lvAll = (levels: Lv[]) => levels.flatMap((x) => [x as LvRow, ...x.colours]);
+const lvCount = (levels: Lv[], s: string) => lvAll(levels).filter((x) => x.status === s).length;
+/** Bases first with their colours under them; a level filter keeps a row when it, or one of its colours, needs attention. */
+function grouped<T extends { id: string; parent_id?: string | null; colour_code?: string | null }>(list: T[], levels: Lv[]): T[] {
+  const want = (x: T) => !st.lvl || lvOf(levels, x.id)?.status === st.lvl || (lvBase(levels, x.id)?.colours.some((c) => c.status === st.lvl) ?? false);
+  const out: T[] = []; const seen = new Set<string>();
+  for (const m of list.filter((x) => !x.colour_code)) { if (!want(m)) continue; out.push(m); seen.add(m.id); for (const c of list.filter((x) => x.parent_id === m.id && x.colour_code)) { if (!st.lvl || lvOf(levels, c.id)?.status === st.lvl || lvOf(levels, m.id)?.status === st.lvl) { out.push(c); seen.add(c.id); } } }
+  for (const c of list.filter((x) => x.colour_code && !seen.has(x.id))) if (!st.lvl || lvOf(levels, c.id)?.status === st.lvl) out.push(c);
+  return out;
+}
+/** Everything below its MSL or due for reorder, with how much to buy. */
+function reorderCard(levels: Lv[]): Raw {
+  const rows = lvAll(levels).filter((x) => x.status === 'below_msl' || x.status === 'reorder').sort((a, b) => (a.status === b.status ? a.code.localeCompare(b.code) : a.status === 'below_msl' ? -1 : 1));
+  if (!rows.length) return html``;
+  return html`<section class="card"><h2>To buy</h2><p class="sub">Below MSL (red) or at the reorder level counting what is already coming (amber). A base material is checked against all its colours added up; buy the colours.</p>
+    <div class="scroll"><table class="mini"><thead><tr><th>Material</th><th class="r">Stock</th><th class="r">Coming</th><th class="r">MSL</th><th class="r">Reorder at</th><th class="r">Buy</th><th></th></tr></thead><tbody>${rows.map((x) => html`<tr class="pick" data-act="mat-pick" data-id="${x.id}" tabindex="0">
+      <td><b class="mono">${x.code}</b><br><small>${x.name}</small>${'base' in x && x.base ? html` <small class="muted">(all colours)</small>` : ''}</td><td class="r">${qty(String(x.stock))} ${x.unit}</td><td class="r">${qty(String(x.on_order + x.hold))}</td>
+      <td class="r">${x.msl == null ? '–' : qty(String(x.msl))}</td><td class="r">${x.reorder_level == null ? '–' : qty(String(x.reorder_level))}</td><td class="r">${x.buy ? html`<b>${qty(String(x.buy))} ${x.unit}</b>` : '–'}</td><td>${lvChip(x.status)}</td></tr>`)}</tbody></table></div></section>`;
+}
+const lvInputs = (r: LvRow, editable: boolean) => editable ? html`<td><input class="nm" data-lv="${r.id}|msl" value="${r.msl ?? ''}" inputmode="decimal" aria-label="MSL ${esc(r.code)}" /></td><td><input class="nm" data-lv="${r.id}|rl" value="${r.reorder_level ?? ''}" inputmode="decimal" aria-label="Reorder level ${esc(r.code)}" /></td><td><input class="nm" data-lv="${r.id}|rq" value="${r.reorder_qty ?? ''}" inputmode="decimal" aria-label="Reorder quantity ${esc(r.code)}" /></td>`
+  : html`<td class="r">${r.msl ?? '–'}</td><td class="r">${r.reorder_level ?? '–'}</td><td class="r">${r.reorder_qty ?? '–'}</td>`;
+/** The levels of this material; for a base, of every colour too; and the controls to add colours or put it under a base. */
+function levelsPanel(it: Record<string, any>, levels: Lv[], colours: { code: string; name: string; status: string }[], all: Record<string, any>[], create: boolean, edit: boolean): Raw {
+  const me = lvOf(levels, it.id); if (!me) return html``;
+  const base = lvBase(levels, it.id); const parent = it.parent_id ? all.find((x) => x.id === it.parent_id) : null;
+  const head = html`<thead><tr><th>${base ? 'Colour' : 'Material'}</th><th class="r">Stock</th><th class="r">Coming</th><th>MSL</th><th>Reorder at</th><th>Reorder qty</th><th>Level</th><th class="r">Buy</th></tr></thead>`;
+  const line = (r: LvRow, label: Raw | string) => html`<tr><td>${label}</td><td class="r">${qty(String(r.stock))} ${r.unit}</td><td class="r">${qty(String(r.on_order + r.hold))}${r.hold ? html`<br><small>${qty(String(r.hold))} on QC hold</small>` : ''}</td>${lvInputs(r, edit)}<td>${lvChip(r.status)}</td><td class="r">${r.buy ? qty(String(r.buy)) : '–'}</td></tr>`;
+  const have = new Set(base?.colours.map((c) => c.colour) ?? []);
+  const free = colours.filter((c) => c.status === 'active' && !have.has(c.code));
+  const bases = all.filter((x) => x.id !== it.id && !x.colour_code && x.material_type_id === it.material_type_id && x.stock_unit === it.stock_unit);
+  return html`<h3>Stock levels</h3>
+    <p class="sub">MSL: the minimum usable stock, never go below it. Reorder at: buy when stock plus what is coming (on order, or received and still on quality hold) falls to it. Reorder qty: how much to buy then (rounded to whole packs).${base ? ' The first row is all colours added up; each colour has its own levels below it.' : ''}</p>
+    ${parent ? html`<p class="note">A colour of <a href="#materials" data-act="mat-pick" data-id="${parent.id}">${parent.code} · ${parent.name}</a>. Its stock also counts toward ${parent.code}'s levels.</p>` : ''}
+    <div class="scroll"><table class="mini">${head}<tbody>${line(me, base ? html`<b>All colours</b>` : html`<span class="mono">${me.code}</span>`)}${base ? base.colours.map((c) => line(c, html`${colours.find((x) => x.code === c.colour)?.name ?? c.colour} <small class="mono">${c.code}</small>`)) : ''}</tbody></table></div>
+    ${edit ? html`<div class="row"><button data-act="lv-save">Save levels</button><small class="sub">Leave a box empty for no level.</small></div>` : ''}
+    ${create && !it.colour_code && it.kind !== 'FG' && free.length ? html`<form class="form" data-form="lv-colours"><b>${base ? 'Add more colours' : 'Split into colours'}</b> <small>${base ? '' : '(stock and buying then go colour by colour; this material becomes their base)'}</small><div class="row">${free.map((c) => html`<label class="chk"><input type="checkbox" name="lv-col" value="${c.code}" /> ${c.name}</label>`)}</div><div class="row"><button type="submit">Make colour materials</button></div></form>` : ''}
+    ${edit && !it.colour_code && !base && bases.length ? html`<form class="row" data-form="lv-attach"><span>Or make this a colour of</span><select id="lv-base">${opts(bases.map((b) => ({ id: b.id, label: `${b.code} · ${b.name}` })))}</select><select id="lv-colour">${opts(colours.filter((c) => c.status === 'active').map((c) => ({ id: c.code, label: c.name })))}</select><button type="submit">Make it a colour</button></form>` : ''}`;
+}
+
 export const materialsView = () => itemsView('materials');
 async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
   const FGM = mode === 'finished'; const keep = (k: string) => (k === 'FG') === FGM;
@@ -50,7 +98,9 @@ async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
     const made = new Set((await db.query('SELECT item_id FROM sku UNION SELECT item_id FROM sku_pack')).rows.map((r) => r.item_id as string));
     const sel = st.mat ? await md.getMaterial(db, uid(), st.mat).catch(() => null) : null;
     const c = (p: string) => can(db, uid(), p, ANY);
-    return { types, all, list, sel, made, units: await md.listUnits(db), create: await c('item.create'), edit: await c('item.edit'), submit: await c('item.submit'), approve: await c('item.approve'), deact: await c('item.deactivate') };
+    const levels = keep('FABRIC') ? ((await lv.stockLevels(db, uid())) ?? []) : [];
+    const colours = (await cat.listMasters(db, uid(), 'colour').catch(() => [])) as { code: string; name: string; status: string }[];
+    return { types, all, list, sel, made, levels, colours, units: await md.listUnits(db), create: await c('item.create'), edit: await c('item.edit'), submit: await c('item.submit'), approve: await c('item.approve'), deact: await c('item.deactivate') };
   });
   if (!d.types.length && !d.all.length) return denied('Materials', 'Everything you buy, make or sell.', 'Your role cannot see the materials list.');
   const low = d.all.filter((m) => m.status === 'active' && m.reorder_level && Number(m.on_hand) < Number(m.reorder_level));
@@ -64,7 +114,8 @@ async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
   return html`${head(FGM ? 'Finished goods' : 'Materials', FGM ? 'What you sell: garments made from styles, boxed packs, and anything else you stock for sale.' : 'Everything you buy or make for production. Each belongs to a type, so nothing is described twice.', d.create ? html`<button class="primary" data-act="mat-new">${FGM ? 'New finished good' : 'New material'}</button>` : undefined)}
   ${bulkBar('materials', d.create)}
   <section class="card crm-sum"><div class="crm-k"><span>${FGM ? 'Finished goods' : 'Materials'}</span><b>${d.all.length}</b></div><div class="crm-k"><span>In use</span><b>${d.all.filter((m) => m.status === 'active').length}</b></div>
-    <div class="crm-k"><span>Waiting for approval</span><b class="${waiting.length ? 'warn-t' : ''}">${waiting.length}</b></div><div class="crm-k"><span>Below reorder level</span><b class="${low.length ? 'bad-t' : ''}">${low.length}</b></div></section>
+    <div class="crm-k"><span>Waiting for approval</span><b class="${waiting.length ? 'warn-t' : ''}">${waiting.length}</b></div>${FGM ? html`<div class="crm-k"><span>Below reorder level</span><b class="${low.length ? 'bad-t' : ''}">${low.length}</b></div>` : html`<button class="crm-k tilebtn ${st.lvl === 'below_msl' ? 'on' : ''}" data-act="lv-filter" data-id="below_msl"><span>Below MSL</span><b class="${lvCount(d.levels, 'below_msl') ? 'bad-t' : ''}">${lvCount(d.levels, 'below_msl')}</b></button><button class="crm-k tilebtn ${st.lvl === 'reorder' ? 'on' : ''}" data-act="lv-filter" data-id="reorder"><span>To reorder</span><b class="${lvCount(d.levels, 'reorder') ? 'warn-t' : ''}">${lvCount(d.levels, 'reorder')}</b></button>`}</section>
+  ${!FGM ? reorderCard(d.levels) : ''}
   ${byType.length ? html`<section class="card"><h2>By type</h2><div class="tbars">${byType.map((t) => html`<button class="tbar ${st.matType === t.id ? 'on' : ''}" data-act="mat-typefilter" data-id="${t.id}" title="Show only ${t.name}"><span>${t.name}</span><i style="width:${Math.max(4, (t.items / maxN) * 100)}%"></i><b>${t.items}</b></button>`)}</div></section>` : ''}
   ${open.has('newmat') && d.create ? html`<form class="card form" data-form="newmat"><h2>New material</h2>
     <label>Type<select id="mat-type">${opts(d.types.filter((t) => t.status === 'active').map((t) => ({ id: t.id, label: `${t.name} · ${KIND_LABEL[t.kind]}` })), st.newType, 'Choose a type…')}</select></label>
@@ -78,8 +129,8 @@ async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
     <div class="row"><button class="primary" type="submit">Save as draft</button><button type="button" data-act="mat-new">Cancel</button></div>` : html`<p class="empty">Pick a type first. The form then asks for exactly what that type needs.</p>`}</form>` : ''}
   <section class="split"><div class="card"><h2>${FGM ? 'Finished goods' : 'Materials'}</h2>
     <div class="row"><input id="mat-q" type="search" placeholder="Search code or name" value="${st.matQ}" style="flex:1;min-width:140px" /><select id="mat-sf" aria-label="Status">${opts([{ id: 'active', label: 'In use' }, { id: 'draft', label: 'Draft' }, { id: 'submitted', label: 'Waiting for approval' }, { id: 'inactive', label: 'Switched off' }], st.matStatus, 'Any status')}</select>${st.matType ? html`<button data-act="mat-typefilter" data-id="">Clear type filter</button>` : ''}</div>
-    ${d.list.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Code</th><th>Name</th><th>Type</th><th class="r">In stock</th><th>Status</th></tr></thead><tbody>${d.list.map((m) => { const lowM = m.status === 'active' && m.reorder_level && Number(m.on_hand) < Number(m.reorder_level);
-      return html`<tr class="pick ${m.id === st.mat ? 'on' : ''}" data-act="mat-pick" data-id="${m.id}" tabindex="0"><td>${m.code}</td><td>${m.name}</td><td><small>${m.type_name ?? 'no type'}${FGM && d.made.has(m.id) ? ' · from a style or pack' : ''}</small></td><td class="r">${qty(m.on_hand)} ${m.stock_unit}${lowM ? html` <span class="chip bad">low</span>` : ''}</td><td>${sChip(m.status)}</td></tr>`; })}</tbody></table></div>` : html`<p class="empty">Nothing matches.</p>`}</div>
+    ${d.list.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Code</th><th>Name</th><th>Type</th><th class="r">In stock</th>${FGM ? '' : html`<th>Level</th>`}<th>Status</th></tr></thead><tbody>${grouped(d.list, d.levels).map((m) => { const lowM = m.status === 'active' && m.reorder_level && Number(m.on_hand) < Number(m.reorder_level);
+      return html`<tr class="pick ${m.id === st.mat ? 'on' : ''}" data-act="mat-pick" data-id="${m.id}" tabindex="0"><td>${m.colour_code ? html`<span class="muted">↳</span> ` : ''}${m.code}</td><td>${m.colour_code ? html`<small class="muted">${m.name}</small>` : m.name}${lvBase(d.levels, m.id) ? html`<br><small>${lvBase(d.levels, m.id)!.colours.length} colours</small>` : ''}</td><td><small>${m.type_name ?? 'no type'}${FGM && d.made.has(m.id) ? ' · from a style or pack' : ''}</small></td><td class="r">${lvBase(d.levels, m.id) ? html`<b>${qty(String(lvBase(d.levels, m.id)!.stock))}</b>` : qty(m.on_hand)} ${m.stock_unit}${FGM && lowM ? html` <span class="chip bad">low</span>` : ''}</td>${FGM ? '' : html`<td>${lvChip(lvOf(d.levels, m.id)?.status)}</td>`}<td>${sChip(m.status)}</td></tr>`; })}</tbody></table></div>` : html`<p class="empty">Nothing matches.</p>`}</div>
   <div class="card">${s && it ? html`<h2>${it.name} ${sChip(it.status)}</h2><p class="sub">${it.code} · ${it.type_name ?? 'no type'} · counted in ${it.stock_unit} · ${it.tracking === 'ROLL' ? 'tracked by roll' : it.tracking === 'LOT' ? 'tracked by lot' : 'not tracked'}</p>
     ${open.has('editmat') && d.edit && it.status !== 'submitted' ? html`<form class="form" data-form="editmat"><div class="grid2"><label>Name<input id="em-name" value="${it.name}" /></label><label>HSN code<input id="em-hsn" value="${it.hsn_code ?? ''}" /></label><label>GST %<input id="em-gst" value="${it.gst_rate ?? ''}" /></label><label>Reorder level<input id="em-reorder" value="${it.reorder_level ? Number(it.reorder_level) : ''}" /></label><label>Notes<input id="em-desc" value="${it.description ?? ''}" /></label>
       ${(it.attr_schema ?? []).map((a: md.AttrDef) => fld(a, it.attributes?.[a.key], 'ea-'))}</div>
@@ -93,6 +144,7 @@ async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
       ${it.status === 'submitted' && d.approve && !mine ? html`<button class="primary" data-act="mat-approve">Approve</button>` : ''}${it.status === 'submitted' && mine ? html`<small class="sub">Waiting for someone else to approve. You cannot approve what you made.</small>` : ''}
       ${it.status === 'active' && d.deact ? html`<button data-act="mat-offopen">Switch off…</button>` : ''}${it.status === 'inactive' && d.deact ? html`<button data-act="mat-on">Switch back on</button>` : ''}</div>
     ${open.has('matoff') ? html`<form class="row" data-form="mat-off"><input id="mat-reason" placeholder="Why is it being switched off?" style="flex:1" /><button type="submit">Confirm</button></form>` : ''}
+    ${!FGM ? levelsPanel(it, d.levels, d.colours, d.all, d.create, d.edit) : ''}
     <h3>In stock</h3>${s.stock.length ? html`<table class="mini"><thead><tr><th>Roll / lot</th><th>Where</th><th>State</th><th class="r">Qty</th></tr></thead><tbody>${s.stock.map((r) => html`<tr><td>${r.label}</td><td>${r.location}</td><td>${chip(r.status.toLowerCase() === 'accepted' ? 'accepted' : r.status.toLowerCase() === 'hold' ? 'held' : 'rejected')}</td><td class="r">${qty(r.qty)}</td></tr>`)}</tbody></table>` : html`<p class="empty">None on hand.</p>`}
     <h3>Vendor prices</h3>${s.rates.length ? html`<table class="mini"><tbody>${s.rates.map((r) => html`<tr><td>${r.vendor}</td><td class="r">${money(r.rate)} / ${r.unit}${Number(r.min_qty) ? html` <small>from ${qty(r.min_qty)}</small>` : ''}</td><td>${r.status === 'approved' ? chip('approved') : chip(r.status)}</td></tr>`)}</tbody></table>` : html`<p class="empty">No vendor price on file.</p>`}
     <p class="sub">Used on ${s.used.po} purchase order line${s.used.po === 1 ? '' : 's'}.</p>
@@ -239,6 +291,19 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
   const a = b.dataset.act!, id = b.dataset.id ?? '';
   const done = async () => { await R.render(); return true; };
   switch (a) {
+    case 'lv-filter': st.lvl = st.lvl === id ? '' : id as typeof st.lvl; return done();
+    case 'lv-save': {
+      const vals = new Map<string, Record<string, string>>();
+      document.querySelectorAll('input[data-lv]').forEach((e) => { const x = e as HTMLInputElement; const [iid, k] = x.dataset.lv!.split('|'); vals.set(iid, { ...(vals.get(iid) ?? {}), [k]: x.value.trim() }); });
+      await act('Stock levels saved', async (c) => {
+        for (const [iid, v] of vals) {
+          const cur = (await c.db.query('SELECT version, min_stock::float AS msl, reorder_level::float AS rl, reorder_qty::float AS rq FROM item WHERE id=$1', [iid])).rows[0];
+          const same = (a: string, b: number | null) => (a === '' ? b == null : b != null && Number(a) === b);
+          if (same(v.msl, cur.msl) && same(v.rl, cur.rl) && same(v.rq, cur.rq)) continue;
+          await lv.setStockLevels(c, { itemId: iid, expectedVersion: cur.version, minStock: v.msl, reorderLevel: v.rl, reorderQty: v.rq });
+        }
+      }); return true;
+    }
     case 'mat-new': toggle('newmat'); st.draft = {}; st.newType = ''; return done();
     case 'mat-pick': st.mat = st.mat === id ? '' : id; open.delete('editmat'); open.delete('matoff'); return done();
     case 'mat-typefilter': st.matType = st.matType === id ? '' : id; return done();
@@ -274,6 +339,12 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
 export async function onSubmit(form: string, f?: HTMLElement, ev?: SubmitEvent): Promise<boolean> {
   const sel = () => st.sel[roleNow()];
   switch (form) {
+    case 'lv-colours': {
+      const cs = [...(f?.querySelectorAll('input[name="lv-col"]:checked') ?? [])].map((e) => (e as HTMLInputElement).value);
+      const r = await act('Colour materials made', (c) => lv.addColours(c, { itemId: st.mat, colours: cs }));
+      if (r) toast(`${r.made.length} colour material${r.made.length === 1 ? '' : 's'} made: ${r.made.join(', ')}`); return true;
+    }
+    case 'lv-attach': await act('Now a colour of that material', (c) => lv.attachColour(c, { itemId: st.mat, baseId: val('lv-base'), colour: val('lv-colour') })); return true;
     case 'newmat': {
       const nt = st.newType; const attrs: Record<string, string> = {};
       f?.querySelectorAll('input[id^="na-"]').forEach((e) => { const i = e as HTMLInputElement; attrs[i.id.slice(3)] = i.value.trim(); });
