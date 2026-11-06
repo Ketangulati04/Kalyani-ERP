@@ -229,4 +229,22 @@ describe('units of a material type: purchase, BOM (stock), alternate, pack', () 
     expect((await md.itemUnits(w.pool, [thr])).get(thr)).toMatchObject({ purchaseUnit: 'CONE', purchaseFactor: 0.25, pack: 12, step: 3 }); // a box of 12 cones = 3 KG
     expect(md.toPacks(4.2, 3)).toBe(6); expect(md.toPacks(6, 3)).toBe(6); expect(md.toPacks(4.2, null)).toBe(4.2);
   });
+  it('a material can have its own conversion; fabric bought by weight works it out from width and GSM', async () => {
+    expect(md.fabricFactor('M', 'KG', { width: 160, gsm: 180 })).toBe(3.4722);              // 1000 ÷ (180 × 1.6)
+    expect(md.fabricFactor('M', 'KG', { width: 160 })).toBeNull();
+    const rib = (await w.pool.query(`SELECT * FROM item WHERE name LIKE 'Rib knit 220%'`)).rows[0];
+    expect(rib).toMatchObject({ purchase_factor_src: 'auto' }); expect(Number(rib.purchase_factor)).toBe(3.0303); // 150 cm × 220 GSM
+    expect((await md.itemUnits(w.pool, [rib.id])).get(rib.id)!.purchaseFactor).toBe(3.0303);   // not the type's 3.5
+    const typed = await w.as('md', (c) => md.updateMaterial(c, { itemId: rib.id, expectedVersion: rib.version, purchaseFactor: '2.95' }));
+    expect(typed).toMatchObject({ purchase_factor_src: 'typed' }); expect(Number(typed.purchase_factor)).toBe(2.95);
+    const kept = await w.as('md', (c) => md.updateMaterial(c, { itemId: rib.id, expectedVersion: typed.version, attributes: { width: 140, gsm: 220, composition: 'cotton' } }));
+    expect(Number(kept.purchase_factor)).toBe(2.95);                                         // a typed figure stays when the width changes
+    const back = await w.as('md', (c) => md.updateMaterial(c, { itemId: rib.id, expectedVersion: kept.version, purchaseFactor: null }));
+    expect(back).toMatchObject({ purchase_factor_src: 'auto' }); expect(Number(back.purchase_factor)).toBe(3.2468); // cleared: worked out again for 140 cm
+    const lbl = (await w.pool.query(`SELECT * FROM item WHERE name='Woven brand label'`)).rows[0];
+    await rejects(w.as('md', (c) => md.updateMaterial(c, { itemId: lbl.id, expectedVersion: lbl.version, purchaseFactor: '2' })), 'nothing to convert');
+    await rejects(w.as('md', (c) => md.updateMaterial(c, { itemId: lbl.id, expectedVersion: lbl.version, altFactor: '2' })), 'no alternate unit');
+    const own = await w.as('md', (c) => md.updateMaterial(c, { itemId: lbl.id, expectedVersion: lbl.version, purchasePack: '500' }));
+    expect((await md.itemUnits(w.pool, [own.id])).get(own.id)!.step).toBe(500);              // its own pack instead of the type's 1000
+  });
 });

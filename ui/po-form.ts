@@ -6,7 +6,7 @@ import * as po from '../src/domain/po.js';
 type Line = { item: string; qty: string; due: string; pu: boolean }; // pu: quantity typed in the purchase unit
 type Item = { id: string; code: string; name: string; stock_unit: string; purchase_unit?: string | null; purchase_factor?: number | null; purchase_pack?: number | null };
 /** Active items with the buying units of their type. */
-export const ITEMS_SQL = `SELECT i.id, i.code, i.name, i.stock_unit, t.purchase_unit, t.purchase_factor::float AS purchase_factor, t.purchase_pack::float AS purchase_pack
+export const ITEMS_SQL = `SELECT i.id, i.code, i.name, i.stock_unit, t.purchase_unit, COALESCE(i.purchase_factor, t.purchase_factor)::float AS purchase_factor, COALESCE(i.purchase_pack, t.purchase_pack)::float AS purchase_pack
   FROM item i LEFT JOIN material_type t ON t.id=i.material_type_id WHERE i.status='active' ORDER BY i.code`;
 let ITEMS: Item[] = [];
 const itemOf = (id: string) => ITEMS.find((i) => i.id === id);

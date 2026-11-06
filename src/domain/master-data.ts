@@ -106,7 +106,8 @@ export async function listMaterialTypes(db: Db, userId: string) {
 /** Buying units of items, from their type: the purchase unit and how many stock units it holds, the pack, and the step (stock units in one pack). */
 export async function itemUnits(db: Db, itemIds: string[]) {
   const rows = (await db.query(
-    `SELECT i.id, i.code, i.stock_unit, t.purchase_unit, t.purchase_factor::float AS purchase_factor, t.alt_unit, t.alt_factor::float AS alt_factor, t.purchase_pack::float AS purchase_pack
+    `SELECT i.id, i.code, i.stock_unit, t.purchase_unit, COALESCE(i.purchase_factor, t.purchase_factor)::float AS purchase_factor, t.alt_unit,
+            COALESCE(i.alt_factor, t.alt_factor)::float AS alt_factor, COALESCE(i.purchase_pack, t.purchase_pack)::float AS purchase_pack
        FROM item i LEFT JOIN material_type t ON t.id=i.material_type_id WHERE i.id = ANY($1::uuid[])`, [itemIds])).rows;
   return new Map(rows.map((r) => {
     const pu = r.purchase_unit ?? r.stock_unit, pf = r.purchase_unit ? r.purchase_factor : 1;
@@ -124,7 +125,46 @@ async function nextCode(db: Db, table: 'item' | 'partner', prefix: string): Prom
 }
 
 // ───────────────────────── Materials ─────────────────────────
-export type NewMaterial = { typeId: string; name: string; code?: string; unit?: string; description?: string; hsnCode?: string; gstRate?: string; reorderLevel?: string; attributes?: Record<string, unknown>; parentId?: string | null };
+/** A material's own conversions; null or '' = as its type. purchaseFactor left blank is worked out from width and GSM where it can be. */
+export type MaterialUnits = { purchaseFactor?: string | number | null; altFactor?: string | number | null; purchasePack?: string | number | null };
+export type NewMaterial = MaterialUnits & { typeId: string; name: string; code?: string; unit?: string; description?: string; hsnCode?: string; gstRate?: string; reorderLevel?: string; attributes?: Record<string, unknown>; parentId?: string | null };
+
+/**
+ * Fabric bought by weight and used by length (or the other way): metres in one kilo = 1000 ÷ (GSM × width in metres).
+ * Needs the material's width (cm) and GSM. Returns BOM units in one purchase unit, or null when it cannot be worked out.
+ */
+export function fabricFactor(bomUnit: string, purchaseUnit: string | null, attrs: Record<string, unknown> = {}) {
+  const get = (k: string) => { const e = Object.entries(attrs).find(([key]) => key.toLowerCase() === k); const v = Number(e?.[1]); return Number.isFinite(v) && v > 0 ? v : null; };
+  const w = get('width'), g = get('gsm'); if (!w || !g) return null;
+  const kgPerM = (g * (w / 100)) / 1000;
+  if (purchaseUnit === 'KG' && bomUnit === 'M') return +(1 / kgPerM).toFixed(4);
+  if (purchaseUnit === 'M' && bomUnit === 'KG') return +kgPerM.toFixed(6);
+  return null;
+}
+/** Check a material's own conversions against its type, and work the purchase factor out when it is left blank. */
+function materialUnits(t: Record<string, any>, attrs: Record<string, unknown>, i: MaterialUnits, before?: Record<string, any>) {
+  const blank = (v: unknown) => v == null || String(v).trim() === '';
+  const num = (v: unknown, what: string) => { const s = String(v).trim(); if (!/^\d{1,9}(\.\d{1,6})?$/.test(s) || Number(s) <= 0) throw badRequest(`${what}: a number above zero, up to 6 decimals`); return s; };
+  const pu = t.purchase_unit && t.purchase_unit !== t.default_unit ? t.purchase_unit as string : null;
+  let purchaseFactor: string | null = before?.purchase_factor ?? null, src: string | null = before?.purchase_factor_src ?? null;
+  if (i.purchaseFactor !== undefined || !before || src !== 'typed') {
+    if (!blank(i.purchaseFactor)) {
+      if (!pu) throw badRequest(`${t.name} is bought in ${t.default_unit}, so there is nothing to convert`);
+      purchaseFactor = num(i.purchaseFactor, `How many ${t.default_unit} in one ${pu}`); src = 'typed';
+    } else if (i.purchaseFactor !== undefined || src !== 'typed') {
+      const auto = pu ? fabricFactor(t.default_unit, pu, attrs) : null;
+      purchaseFactor = auto == null ? null : String(auto); src = auto == null ? null : 'auto';
+    }
+  }
+  let altFactor: string | null = before?.alt_factor ?? null;
+  if (i.altFactor !== undefined) {
+    if (blank(i.altFactor)) altFactor = null;
+    else { if (!t.alt_unit) throw badRequest(`${t.name} has no alternate unit`); altFactor = num(i.altFactor, `How many ${t.alt_unit} in one ${t.default_unit}`); }
+  }
+  let purchasePack: string | null = before?.purchase_pack ?? null;
+  if (i.purchasePack !== undefined) purchasePack = blank(i.purchasePack) ? null : num(i.purchasePack, 'Purchase pack');
+  return { purchaseFactor, src, altFactor, purchasePack };
+}
 
 export async function createMaterial(ctx: Ctx, i: NewMaterial) {
   await assertCan(ctx.db, ctx.actor.id, 'item.create', ANY);
@@ -141,15 +181,16 @@ export async function createMaterial(ctx: Ctx, i: NewMaterial) {
   const code = (i.code?.trim().toUpperCase()) || (await nextCode(ctx.db, 'item', t.code_prefix));
   if ((await ctx.db.query('SELECT 1 FROM item WHERE code=$1', [code])).rowCount) throw badRequest(`Code ${code} is already used`);
   const attrs = checkAttrs(t.attr_schema, i.attributes);
+  const u = materialUnits(t, attrs, i);
   const r = await ctx.db.query(
-    `INSERT INTO item(code,name,kind,stock_unit,tracking,parent_id,attributes,material_type_id,description,hsn_code,gst_rate,reorder_level,created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
-    [code, name, t.kind, unit, t.tracking, i.parentId ?? null, JSON.stringify(attrs), t.id, i.description?.trim() || null, i.hsnCode || null, i.gstRate ? i.gstRate : null, i.reorderLevel ? i.reorderLevel : null, ctx.actor.id]);
+    `INSERT INTO item(code,name,kind,stock_unit,tracking,parent_id,attributes,material_type_id,description,hsn_code,gst_rate,reorder_level,created_by,purchase_factor,purchase_factor_src,alt_factor,purchase_pack)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
+    [code, name, t.kind, unit, t.tracking, i.parentId ?? null, JSON.stringify(attrs), t.id, i.description?.trim() || null, i.hsnCode || null, i.gstRate ? i.gstRate : null, i.reorderLevel ? i.reorderLevel : null, ctx.actor.id, u.purchaseFactor, u.src, u.altFactor, u.purchasePack]);
   await audit(ctx, { action: 'item.create', entityType: 'item', entityId: r.rows[0].id, after: r.rows[0] });
   return r.rows[0];
 }
 
-export async function updateMaterial(ctx: Ctx, i: { itemId: string; expectedVersion: number; name?: string; description?: string; hsnCode?: string; gstRate?: string; reorderLevel?: string; attributes?: Record<string, unknown>; typeId?: string }) {
+export async function updateMaterial(ctx: Ctx, i: MaterialUnits & { itemId: string; expectedVersion: number; name?: string; description?: string; hsnCode?: string; gstRate?: string; reorderLevel?: string; attributes?: Record<string, unknown>; typeId?: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'item.edit', ANY);
   const it = (await ctx.db.query('SELECT * FROM item WHERE id=$1 FOR UPDATE', [i.itemId])).rows[0];
   if (!it) throw notFound('Material');
@@ -165,11 +206,12 @@ export async function updateMaterial(ctx: Ctx, i: { itemId: string; expectedVers
     if (nt.kind !== it.kind) throw badRequest(`This type is for ${nt.kind} materials, not ${it.kind}`);
     typeId = nt.id;
   }
-  const t = typeId ? (await ctx.db.query('SELECT attr_schema FROM material_type WHERE id=$1', [typeId])).rows[0] : null;
+  const t = typeId ? (await ctx.db.query('SELECT * FROM material_type WHERE id=$1', [typeId])).rows[0] : null;
   const attrs = i.attributes ? checkAttrs(t?.attr_schema ?? [], i.attributes) : it.attributes;
+  const u = t ? materialUnits(t, attrs, i, it) : { purchaseFactor: it.purchase_factor, src: it.purchase_factor_src, altFactor: it.alt_factor, purchasePack: it.purchase_pack };
   const r = await ctx.db.query(
-    `UPDATE item SET name=$2, description=$3, hsn_code=$4, gst_rate=$5, reorder_level=$6, attributes=$7, material_type_id=$8, version=version+1 WHERE id=$1 RETURNING *`,
-    [i.itemId, i.name?.trim() || it.name, i.description ?? it.description, i.hsnCode ?? it.hsn_code, i.gstRate === undefined ? it.gst_rate : (i.gstRate || null), i.reorderLevel === undefined ? it.reorder_level : (i.reorderLevel || null), JSON.stringify(attrs), typeId]);
+    `UPDATE item SET name=$2, description=$3, hsn_code=$4, gst_rate=$5, reorder_level=$6, attributes=$7, material_type_id=$8, purchase_factor=$9, purchase_factor_src=$10, alt_factor=$11, purchase_pack=$12, version=version+1 WHERE id=$1 RETURNING *`,
+    [i.itemId, i.name?.trim() || it.name, i.description ?? it.description, i.hsnCode ?? it.hsn_code, i.gstRate === undefined ? it.gst_rate : (i.gstRate || null), i.reorderLevel === undefined ? it.reorder_level : (i.reorderLevel || null), JSON.stringify(attrs), typeId, u.purchaseFactor, u.src, u.altFactor, u.purchasePack]);
   await audit(ctx, { action: 'item.update', entityType: 'item', entityId: i.itemId, before: it, after: r.rows[0] });
   return r.rows[0];
 }

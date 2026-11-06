@@ -73,6 +73,7 @@ async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
     <label>Unit<select id="mat-unit">${opts(d.units.map((u) => ({ id: u.code, label: `${u.name} (${u.code})` })), dv('mat-unit', nt.default_unit))}</select></label>
     <label>HSN code<input id="mat-hsn" inputmode="numeric" value="${dv('mat-hsn')}" /></label><label>GST %<input id="mat-gst" inputmode="decimal" value="${dv('mat-gst')}" /></label>
     <label>Reorder level<input id="mat-reorder" inputmode="decimal" value="${dv('mat-reorder')}" /></label><label>Notes<input id="mat-desc" value="${dv('mat-desc')}" /></label>
+    ${nt ? matUnitFields('mu-', nt, null, (k) => dv(k)) : ''}
     ${nt.attr_schema.map((a: md.AttrDef) => fld(a, dv('na-' + a.key), 'na-'))}</div>
     <div class="row"><button class="primary" type="submit">Save as draft</button><button type="button" data-act="mat-new">Cancel</button></div>` : html`<p class="empty">Pick a type first. The form then asks for exactly what that type needs.</p>`}</form>` : ''}
   <section class="split"><div class="card"><h2>${FGM ? 'Finished goods' : 'Materials'}</h2>
@@ -81,8 +82,9 @@ async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
       return html`<tr class="pick ${m.id === st.mat ? 'on' : ''}" data-act="mat-pick" data-id="${m.id}" tabindex="0"><td>${m.code}</td><td>${m.name}</td><td><small>${m.type_name ?? 'no type'}${FGM && d.made.has(m.id) ? ' · from a style or pack' : ''}</small></td><td class="r">${qty(m.on_hand)} ${m.stock_unit}${lowM ? html` <span class="chip bad">low</span>` : ''}</td><td>${sChip(m.status)}</td></tr>`; })}</tbody></table></div>` : html`<p class="empty">Nothing matches.</p>`}</div>
   <div class="card">${s && it ? html`<h2>${it.name} ${sChip(it.status)}</h2><p class="sub">${it.code} · ${it.type_name ?? 'no type'} · counted in ${it.stock_unit} · ${it.tracking === 'ROLL' ? 'tracked by roll' : it.tracking === 'LOT' ? 'tracked by lot' : 'not tracked'}</p>
     ${open.has('editmat') && d.edit && it.status !== 'submitted' ? html`<form class="form" data-form="editmat"><div class="grid2"><label>Name<input id="em-name" value="${it.name}" /></label><label>HSN code<input id="em-hsn" value="${it.hsn_code ?? ''}" /></label><label>GST %<input id="em-gst" value="${it.gst_rate ?? ''}" /></label><label>Reorder level<input id="em-reorder" value="${it.reorder_level ? Number(it.reorder_level) : ''}" /></label><label>Notes<input id="em-desc" value="${it.description ?? ''}" /></label>
-      ${(it.attr_schema ?? []).map((a: md.AttrDef) => fld(a, it.attributes?.[a.key], 'ea-'))}</div><div class="row"><button class="primary" type="submit">Save changes</button><button type="button" data-act="mat-edit">Cancel</button></div></form>` : html`
-    ${(() => { const ty = d.types.find((x) => x.id === it.material_type_id); return ty ? html`<p class="note">${unitsText(ty)}</p>` : ''; })()}
+      ${(it.attr_schema ?? []).map((a: md.AttrDef) => fld(a, it.attributes?.[a.key], 'ea-'))}</div>
+      ${(() => { const ty = d.types.find((x) => x.id === it.material_type_id); return ty ? matUnitFields('emu-', ty, it, () => '') : ''; })()}<div class="row"><button class="primary" type="submit">Save changes</button><button type="button" data-act="mat-edit">Cancel</button></div></form>` : html`
+    ${(() => { const ty = d.types.find((x) => x.id === it.material_type_id); return ty ? html`<p class="note">${unitsText(effectiveUnits(ty, it))}${it.purchase_factor ? (it.purchase_factor_src === 'auto' ? ' The conversion is worked out from this material\'s width and GSM.' : ' This material has its own conversion.') : ''}</p>` : ''; })()}
     <div class="kvs"><div class="kv"><span>HSN code</span><b>${it.hsn_code ?? '–'}</b></div><div class="kv"><span>GST</span><b>${it.gst_rate ? Number(it.gst_rate) + '%' : '–'}</b></div><div class="kv"><span>Reorder level</span><b>${it.reorder_level ? qty(it.reorder_level) + ' ' + it.stock_unit : '–'}</b></div>
       ${(it.attr_schema ?? []).map((a: md.AttrDef) => html`<div class="kv"><span>${a.label}</span><b>${it.attributes?.[a.key] ?? '–'}${it.attributes?.[a.key] && a.unit ? ' ' + a.unit : ''}</b></div>`)}</div>
     ${it.description ? html`<p>${it.description}</p>` : ''}`}
@@ -119,6 +121,24 @@ export function unitsText(t: Record<string, any>): string {
   if (t.purchase_pack) parts.push(`Bought in whole packs of ${n6(t.purchase_pack)} ${pu}${pu !== bom ? ` (${n6(Number(t.purchase_pack) * pf)} ${bom})` : ''}.`);
   return parts.join(' ');
 }
+/** A material's units: its own conversions where it has them, otherwise its type's. */
+export const effectiveUnits = (t: Record<string, any>, it: Record<string, any>) => ({ ...t, purchase_factor: it.purchase_factor ?? t.purchase_factor, alt_factor: it.alt_factor ?? t.alt_factor, purchase_pack: it.purchase_pack ?? t.purchase_pack });
+/** A material's own conversion, alternate conversion and pack. Blank = as the type (fabric bought by weight: worked out from width and GSM). */
+function matUnitFields(pre: string, t: Record<string, any>, it: Record<string, any> | null, dv0: (k: string) => string): Raw {
+  const pu = t.purchase_unit && t.purchase_unit !== t.default_unit ? t.purchase_unit : null;
+  const byWeight = (pu === 'KG' && t.default_unit === 'M') || (pu === 'M' && t.default_unit === 'KG');
+  const typed = it?.purchase_factor_src === 'typed' ? n6(it.purchase_factor) : '';
+  const v = (k: string, d: string) => dv0(pre + k) || d;
+  if (!pu && !t.alt_unit) return html`<fieldset><legend>Units <small>(${unitsText(t)})</small></legend><label>Purchase in pack of <small>(${t.default_unit}; blank = ${t.purchase_pack ? n6(t.purchase_pack) + ' as the type' : 'any quantity'})</small><input id="${pre}pack" inputmode="decimal" value="${v('pack', it?.purchase_pack ? n6(it.purchase_pack) : '')}" /></label></fieldset>`;
+  return html`<fieldset><legend>Units of this material <small>(blank = as the type: ${unitsText(t)})</small></legend><div class="grid2">
+    ${pu ? html`<label>${t.default_unit} in 1 ${pu} <small>(blank = ${byWeight ? 'worked out from width and GSM, or ' : ''}${n6(t.purchase_factor)} as the type)</small><input id="${pre}pfac" inputmode="decimal" value="${v('pfac', typed)}" placeholder="${it?.purchase_factor_src === 'auto' ? n6(it.purchase_factor) + ' worked out' : n6(t.purchase_factor)}" /></label>` : ''}
+    <label>Purchase in pack of <small>(${pu ?? t.default_unit}; blank = ${t.purchase_pack ? n6(t.purchase_pack) + ' as the type' : 'any quantity'})</small><input id="${pre}pack" inputmode="decimal" value="${v('pack', it?.purchase_pack ? n6(it.purchase_pack) : '')}" /></label>
+    ${t.alt_unit ? html`<label>${t.alt_unit} in 1 ${t.default_unit} <small>(blank = ${n6(t.alt_factor)} as the type)</small><input id="${pre}afac" inputmode="decimal" value="${v('afac', it?.alt_factor ? n6(it.alt_factor) : '')}" /></label>` : ''}</div></fieldset>`;
+}
+const readMatUnits = (pre: string) => {
+  const g = (k: string) => (document.getElementById(pre + k) as HTMLInputElement | null);
+  return { ...(g('pfac') ? { purchaseFactor: g('pfac')!.value.trim() || null } : {}), ...(g('afac') ? { altFactor: g('afac')!.value.trim() || null } : {}), ...(g('pack') ? { purchasePack: g('pack')!.value.trim() || null } : {}) };
+};
 export async function typesView(): Promise<Raw> {
   const d = await read(async (db) => ({ types: await md.listMaterialTypes(db, uid()), units: await md.listUnits(db), manage: await can(db, uid(), 'mtype.manage', ANY), unit: await can(db, uid(), 'unit.create', ANY) }));
   if (!d.types.length && !d.manage) return denied('Material types', 'The kinds of material your business uses.', 'Your role cannot see material types.');
@@ -257,13 +277,13 @@ export async function onSubmit(form: string, f?: HTMLElement, ev?: SubmitEvent):
     case 'newmat': {
       const nt = st.newType; const attrs: Record<string, string> = {};
       f?.querySelectorAll('input[id^="na-"]').forEach((e) => { const i = e as HTMLInputElement; attrs[i.id.slice(3)] = i.value.trim(); });
-      const r = await act('Material saved as a draft. Send it for approval when ready', (c) => md.createMaterial(c, { typeId: nt, name: val('mat-name'), unit: val('mat-unit'), hsnCode: val('mat-hsn') || undefined, gstRate: val('mat-gst') || undefined, reorderLevel: val('mat-reorder') || undefined, description: val('mat-desc') || undefined, attributes: attrs }));
+      const r = await act('Material saved as a draft. Send it for approval when ready', (c) => md.createMaterial(c, { ...readMatUnits('mu-'), typeId: nt, name: val('mat-name'), unit: val('mat-unit'), hsnCode: val('mat-hsn') || undefined, gstRate: val('mat-gst') || undefined, reorderLevel: val('mat-reorder') || undefined, description: val('mat-desc') || undefined, attributes: attrs }));
       if (r) { open.delete('newmat'); st.mat = r.id; st.draft = {}; st.newType = ''; await R.render(); } return true;
     }
     case 'editmat': {
       const attrs: Record<string, string> = {}; f?.querySelectorAll('input[id^="ea-"]').forEach((e) => { const i = e as HTMLInputElement; attrs[i.id.slice(3)] = i.value.trim(); });
       const v = await verOf('item', st.mat);
-      const r = await act('Saved', (c) => md.updateMaterial(c, { itemId: st.mat, expectedVersion: v, name: val('em-name'), hsnCode: val('em-hsn'), gstRate: val('em-gst'), reorderLevel: val('em-reorder'), description: val('em-desc'), attributes: attrs }));
+      const r = await act('Saved', (c) => md.updateMaterial(c, { ...readMatUnits('emu-'), itemId: st.mat, expectedVersion: v, name: val('em-name'), hsnCode: val('em-hsn'), gstRate: val('em-gst'), reorderLevel: val('em-reorder'), description: val('em-desc'), attributes: attrs }));
       if (r) { open.delete('editmat'); await R.render(); } return true;
     }
     case 'mat-off': { const v = await verOf('item', st.mat); const r = await act('Switched off', (c) => md.setMaterialActive(c, { itemId: st.mat, expectedVersion: v, active: false, reason: val('mat-reason') })); if (r) { open.delete('matoff'); await R.render(); } return true; }
