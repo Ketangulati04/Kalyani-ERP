@@ -3,6 +3,7 @@
 // A BOM lists what one piece needs; a line can apply to every size and colour, or only some, and can change its quantity by size.
 // BOMs are versioned: one is edited at a time, a different person approves it, and approving it replaces the active one.
 import type { Ctx } from '../core/command.js';
+import { govern, label, fieldsOf, type Meta } from '../core/governance.js';
 import type { Db } from '../db/pool.js';
 import { assertCan, assertIndependent, visibleSites } from '../core/permissions.js';
 import { audit } from '../core/audit.js';
@@ -85,7 +86,7 @@ async function articleFields(db: Db, i: ArticleInput & { hsnCode?: string; gstRa
   return { brandId, categoryId, category: (cat?.name as string | undefined) ?? null, commodity, packing, pcs: packPcs(packing), rate: rate === '' ? null : rate, mrp: mrp === '' ? null : mrp, launchedOn, hsn, gst };
 }
 
-export async function createStyle(ctx: Ctx, i: ArticleInput & { code: string; name: string; category?: string; description?: string; hsnCode?: string; gstRate?: string; sizes: string[]; colours: (Colour | { code: string; name?: string } | string)[] }) {
+async function createStyleNow(ctx: Ctx, i: ArticleInput & { code: string; name: string; category?: string; description?: string; hsnCode?: string; gstRate?: string; sizes: string[]; colours: (Colour | { code: string; name?: string } | string)[] }) {
   await assertCan(ctx.db, ctx.actor.id, 'article.edit', ANY);
   const code = (i.code ?? '').trim().toUpperCase();
   if (!/^[A-Z0-9][A-Z0-9-]{1,15}$/.test(code)) throw badRequest('Article code: 2 to 16 capital letters, digits or dashes, like KL-101');
@@ -109,7 +110,7 @@ export async function createStyle(ctx: Ctx, i: ArticleInput & { code: string; na
  * Change the article: name, brand, category, prices, packing, status, and the lists of sizes, colours and cups.
  * A size, colour or cup can only be dropped when no SKU and no BOM line uses it. New ones get their SKUs and barcodes made.
  */
-export async function updateStyle(ctx: Ctx, i: ArticleInput & { styleId: string; expectedVersion: number; name?: string; category?: string; description?: string; hsnCode?: string; gstRate?: string; sizes?: string[]; colours?: (Colour | { code: string; name?: string } | string)[]; status?: 'active' | 'close' | 'disable' }) {
+async function updateStyleNow(ctx: Ctx, i: ArticleInput & { styleId: string; expectedVersion: number; name?: string; category?: string; description?: string; hsnCode?: string; gstRate?: string; sizes?: string[]; colours?: (Colour | { code: string; name?: string } | string)[]; status?: 'active' | 'close' | 'disable' }) {
   await assertCan(ctx.db, ctx.actor.id, 'article.edit', ANY);
   const s = (await ctx.db.query('SELECT * FROM product_style WHERE id=$1 FOR UPDATE', [i.styleId])).rows[0];
   if (!s) throw notFound('Article');
@@ -426,7 +427,7 @@ export async function returnBom(ctx: Ctx, i: { bomId: string; expectedRev: numbe
 }
 
 /** A different person approves. The new version becomes the active one and the SKUs become usable items. */
-export async function approveBom(ctx: Ctx, i: { bomId: string; expectedRev: number }) {
+async function approveBomNow(ctx: Ctx, i: { bomId: string; expectedRev: number }) {
   await assertCan(ctx.db, ctx.actor.id, 'bom.approve', ANY);
   const b = await loadBom(ctx.db, i.bomId, i.expectedRev);
   if (b.status !== 'submitted') throw invalidState(`This version is ${b.status}, not waiting for approval`);
@@ -511,3 +512,19 @@ export async function setPackStatus(ctx: Ctx, i: { packId: string; status: 'acti
   await audit(ctx, { action: 'pack.status', entityType: 'sku_pack', entityId: r.id, after: { status: i.status } });
   return r;
 }
+
+// ── owner approval: these master commands wait for the owner (see core/governance.ts) ──
+export const createStyle = govern('article.create.style', createStyleNow, async (ctx: Ctx, i: ArticleInput & { code: string; name: string; category?: string; description?: string; hsnCode?: string; gstRate?: string; sizes: string[]; colours: (Colour | { code: string; name?: string } | string)[] }): Promise<Meta> => ({ entityType: 'product_style', summary: `New article ${i.code?.toUpperCase()} · ${i.name}` }));
+export const updateStyle = govern('article.update.style', updateStyleNow, async (ctx: Ctx, i: ArticleInput & { styleId: string; expectedVersion: number; name?: string; category?: string; description?: string; hsnCode?: string; gstRate?: string; sizes?: string[]; colours?: (Colour | { code: string; name?: string } | string)[]; status?: 'active' | 'close' | 'disable' }): Promise<Meta> => ({ entityType: 'product_style', entityId: i.styleId, summary: `Change article ${await label(ctx.db, 'product_style', i.styleId)}: ${fieldsOf(i)}` }));
+export const approveBom = govern('bom.approve', approveBomNow, async (ctx: Ctx, i: { bomId: string; expectedRev: number }): Promise<Meta> => await (async () => { const b = (await ctx.db.query('SELECT b.version, s.code, s.name FROM bom b JOIN product_style s ON s.id=b.style_id WHERE b.id=$1', [i.bomId])).rows[0]; return { entityType: 'bom', entityId: i.bomId, summary: b ? `Approve BOM version ${b.version} of ${b.code} · ${b.name}` : 'Approve a BOM' }; })());
+
+/** New article with every colour · cup · size as a SKU (and its barcodes), as one change for the owner to approve. */
+async function createArticleNow(ctx: Ctx, i: Parameters<typeof createStyleNow>[1]) {
+  const s = await createStyle(ctx, i); await createSkus(ctx, { styleId: s.id }); return s;
+}
+/** Change an article and make the SKUs for any new colour, cup or size, as one change. */
+async function saveArticleNow(ctx: Ctx, i: Parameters<typeof updateStyleNow>[1]) {
+  const s = await updateStyle(ctx, i); if (s.status !== 'disable') await createSkus(ctx, { styleId: s.id }); return s;
+}
+export const createArticle = govern('article.create', createArticleNow, async (_ctx: Ctx, i: Parameters<typeof createStyleNow>[1]): Promise<Meta> => ({ entityType: 'product_style', summary: `New article ${i.code?.toUpperCase()} · ${i.name} (${i.colours.length} colour${i.colours.length === 1 ? '' : 's'}, ${i.sizes.length} size${i.sizes.length === 1 ? '' : 's'})` }));
+export const saveArticle = govern('article.update', saveArticleNow, async (ctx: Ctx, i: Parameters<typeof updateStyleNow>[1]): Promise<Meta> => ({ entityType: 'product_style', entityId: i.styleId, summary: `Change article ${await label(ctx.db, 'product_style', i.styleId)}: ${fieldsOf(i)}` }));

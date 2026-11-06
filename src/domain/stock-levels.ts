@@ -5,6 +5,7 @@
 //   reorder level buy when stock plus what is coming (on order, or received and on quality hold) falls to it (shown amber),
 //   reorder qty   how much to buy then, rounded up to whole purchase packs.
 import type { Ctx } from '../core/command.js';
+import { govern, label, fieldsOf, type Meta } from '../core/governance.js';
 import type { Db } from '../db/pool.js';
 import { assertCan, can } from '../core/permissions.js';
 import { audit } from '../core/audit.js';
@@ -26,7 +27,7 @@ export async function isBase(db: Db, itemId: string) { return !!(await db.query(
  * name "Base, colour") with the base's type, unit, attributes, HSN, GST and conversions, and the base's approval.
  * A material that holds stock itself cannot become a base: its stock would have no colour.
  */
-export async function addColours(ctx: Ctx, i: { itemId: string; colours: string[] }) {
+async function addColoursNow(ctx: Ctx, i: { itemId: string; colours: string[] }) {
   await assertCan(ctx.db, ctx.actor.id, 'item.create', ANY);
   const b = (await ctx.db.query('SELECT * FROM item WHERE id=$1 FOR UPDATE', [i.itemId])).rows[0];
   if (!b) throw notFound('Material');
@@ -57,7 +58,7 @@ export async function addColours(ctx: Ctx, i: { itemId: string; colours: string[
 }
 
 /** Put a material you already have under a base as one of its colours (to group materials that were set up colour by colour). */
-export async function attachColour(ctx: Ctx, i: { itemId: string; baseId: string; colour: string }) {
+async function attachColourNow(ctx: Ctx, i: { itemId: string; baseId: string; colour: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'item.edit', ANY);
   const it = (await ctx.db.query('SELECT * FROM item WHERE id=$1 FOR UPDATE', [i.itemId])).rows[0];
   const b = (await ctx.db.query('SELECT * FROM item WHERE id=$1 FOR UPDATE', [i.baseId])).rows[0];
@@ -78,7 +79,7 @@ export async function attachColour(ctx: Ctx, i: { itemId: string; baseId: string
 
 const LEVEL = /^\d{1,12}(\.\d{1,4})?$/;
 /** Set MSL, reorder level and reorder quantity of a material (base or colour). Blank clears one. */
-export async function setStockLevels(ctx: Ctx, i: { itemId: string; expectedVersion: number; minStock?: string | null; reorderLevel?: string | null; reorderQty?: string | null }) {
+async function setStockLevelsNow(ctx: Ctx, i: { itemId: string; expectedVersion: number; minStock?: string | null; reorderLevel?: string | null; reorderQty?: string | null }) {
   await assertCan(ctx.db, ctx.actor.id, 'item.edit', ANY);
   const it = (await ctx.db.query('SELECT * FROM item WHERE id=$1 FOR UPDATE', [i.itemId])).rows[0];
   if (!it) throw notFound('Material');
@@ -135,3 +136,8 @@ export async function stockLevels(db: Db, userId: string) {
     return { ...total, kind: x.kind as string, type_id: x.material_type_id as string | null, item_status: x.status as string, base: cs.length > 0, colours };
   });
 }
+
+// ── owner approval: these master commands wait for the owner (see core/governance.ts) ──
+export const addColours = govern('item.colours', addColoursNow, async (ctx: Ctx, i: { itemId: string; colours: string[] }): Promise<Meta> => ({ entityType: 'item', entityId: i.itemId, summary: `Split ${await label(ctx.db, 'item', i.itemId)} into colours ${i.colours.join(', ')}` }));
+export const attachColour = govern('item.attach_colour', attachColourNow, async (ctx: Ctx, i: { itemId: string; baseId: string; colour: string }): Promise<Meta> => ({ entityType: 'item', entityId: i.itemId, summary: `Make ${await label(ctx.db, 'item', i.itemId)} the ${i.colour} colour of ${await label(ctx.db, 'item', i.baseId)}` }));
+export const setStockLevels = govern('item.levels', setStockLevelsNow, async (ctx: Ctx, i: { itemId: string; expectedVersion: number; minStock?: string | null; reorderLevel?: string | null; reorderQty?: string | null }): Promise<Meta> => ({ entityType: 'item', entityId: i.itemId, summary: `Stock levels of ${await label(ctx.db, 'item', i.itemId)}: MSL ${i.minStock || '–'}, reorder at ${i.reorderLevel || '–'}, qty ${i.reorderQty || '–'}`, when: (await ctx.db.query('SELECT status FROM item WHERE id=$1', [i.itemId])).rows[0]?.status !== 'draft' }));

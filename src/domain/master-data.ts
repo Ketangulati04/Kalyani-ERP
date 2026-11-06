@@ -1,5 +1,6 @@
 // Master data: material types, materials (items), vendors and clients (partners) — profile, contacts, addresses, status, bulk add.
 import type { Ctx } from '../core/command.js';
+import { govern, label, fieldsOf, type Meta } from '../core/governance.js';
 import type { Db } from '../db/pool.js';
 import { assertCan, can } from '../core/permissions.js';
 import { audit } from '../core/audit.js';
@@ -57,7 +58,7 @@ async function checkUnits(db: Db, bomUnit: string, u: TypeUnits) {
   return { purchaseUnit, purchaseFactor, altUnit, altFactor, purchasePack };
 }
 
-export async function createMaterialType(ctx: Ctx, i: TypeUnits & { code: string; name: string; kind: string; defaultUnit: string; tracking?: string; prefix?: string; attrs?: AttrDef[] }) {
+async function createMaterialTypeNow(ctx: Ctx, i: TypeUnits & { code: string; name: string; kind: string; defaultUnit: string; tracking?: string; prefix?: string; attrs?: AttrDef[] }) {
   await assertCan(ctx.db, ctx.actor.id, 'mtype.manage', ANY);
   const code = i.code.trim().toUpperCase();
   if (!/^[A-Z0-9-]{2,12}$/.test(code)) throw badRequest('Type code: 2–12 letters, digits or dashes');
@@ -75,7 +76,7 @@ export async function createMaterialType(ctx: Ctx, i: TypeUnits & { code: string
 }
 
 /** Change a type. Its BOM (stock) unit can only change while no material uses the type; purchase and alternate units and the pack can change any time. */
-export async function updateMaterialType(ctx: Ctx, i: TypeUnits & { id: string; name?: string; attrs?: AttrDef[]; status?: 'active' | 'inactive'; tracking?: string; defaultUnit?: string }) {
+async function updateMaterialTypeNow(ctx: Ctx, i: TypeUnits & { id: string; name?: string; attrs?: AttrDef[]; status?: 'active' | 'inactive'; tracking?: string; defaultUnit?: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'mtype.manage', ANY);
   const t = (await ctx.db.query('SELECT * FROM material_type WHERE id=$1 FOR UPDATE', [i.id])).rows[0];
   if (!t) throw notFound('Material type');
@@ -190,7 +191,7 @@ export async function createMaterial(ctx: Ctx, i: NewMaterial) {
   return r.rows[0];
 }
 
-export async function updateMaterial(ctx: Ctx, i: MaterialUnits & { itemId: string; expectedVersion: number; name?: string; description?: string; hsnCode?: string; gstRate?: string; reorderLevel?: string; attributes?: Record<string, unknown>; typeId?: string }) {
+async function updateMaterialNow(ctx: Ctx, i: MaterialUnits & { itemId: string; expectedVersion: number; name?: string; description?: string; hsnCode?: string; gstRate?: string; reorderLevel?: string; attributes?: Record<string, unknown>; typeId?: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'item.edit', ANY);
   const it = (await ctx.db.query('SELECT * FROM item WHERE id=$1 FOR UPDATE', [i.itemId])).rows[0];
   if (!it) throw notFound('Material');
@@ -217,7 +218,7 @@ export async function updateMaterial(ctx: Ctx, i: MaterialUnits & { itemId: stri
 }
 
 /** Switch a material off (or back on). Switching off is refused while stock or open orders still use it. */
-export async function setMaterialActive(ctx: Ctx, i: { itemId: string; expectedVersion: number; active: boolean; reason?: string }) {
+async function setMaterialActiveNow(ctx: Ctx, i: { itemId: string; expectedVersion: number; active: boolean; reason?: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'item.deactivate', ANY);
   const it = (await ctx.db.query('SELECT * FROM item WHERE id=$1 FOR UPDATE', [i.itemId])).rows[0];
   if (!it) throw notFound('Material');
@@ -345,7 +346,7 @@ export async function createParty(ctx: Ctx, i: PartnerProfile & { name: string; 
 }
 
 /** Change the profile. Changing bank or GSTIN on an approved party sends it back for verification. */
-export async function updateParty(ctx: Ctx, i: PartnerProfile & { partnerId: string; expectedVersion: number; vendorType?: VendorType }) {
+async function updatePartyNow(ctx: Ctx, i: PartnerProfile & { partnerId: string; expectedVersion: number; vendorType?: VendorType }) {
   await assertCan(ctx.db, ctx.actor.id, 'partner.edit', ANY);
   const p = (await ctx.db.query('SELECT * FROM partner WHERE id=$1 FOR UPDATE', [i.partnerId])).rows[0];
   if (!p) throw notFound('Party');
@@ -374,7 +375,7 @@ export async function updateParty(ctx: Ctx, i: PartnerProfile & { partnerId: str
   return { ...r.rows[0], sentBack: reverify };
 }
 
-export async function addContact(ctx: Ctx, i: { partnerId: string; name: string; role?: string; phone?: string; email?: string; primary?: boolean }) {
+async function addContactNow(ctx: Ctx, i: { partnerId: string; name: string; role?: string; phone?: string; email?: string; primary?: boolean }) {
   await assertCan(ctx.db, ctx.actor.id, 'partner.edit', ANY);
   if (!(await ctx.db.query('SELECT 1 FROM partner WHERE id=$1', [i.partnerId])).rowCount) throw notFound('Party');
   if (!i.name.trim()) throw badRequest('Contact name is required');
@@ -385,14 +386,14 @@ export async function addContact(ctx: Ctx, i: { partnerId: string; name: string;
   await audit(ctx, { action: 'partner.contact.add', entityType: 'partner', entityId: i.partnerId, after: r.rows[0] });
   return r.rows[0];
 }
-export async function removeContact(ctx: Ctx, i: { contactId: string }) {
+async function removeContactNow(ctx: Ctx, i: { contactId: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'partner.edit', ANY);
   const c = (await ctx.db.query('DELETE FROM partner_contact WHERE id=$1 RETURNING *', [i.contactId])).rows[0];
   if (!c) throw notFound('Contact');
   if (c.is_primary) await ctx.db.query(`UPDATE partner_contact SET is_primary=true WHERE id=(SELECT id FROM partner_contact WHERE partner_id=$1 ORDER BY created_at LIMIT 1)`, [c.partner_id]);
   await audit(ctx, { action: 'partner.contact.remove', entityType: 'partner', entityId: c.partner_id, before: c });
 }
-export async function addAddress(ctx: Ctx, i: AddressInput & { partnerId: string; kind: string }) {
+async function addAddressNow(ctx: Ctx, i: AddressInput & { partnerId: string; kind: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'partner.edit', ANY);
   if (!(await ctx.db.query('SELECT 1 FROM partner WHERE id=$1', [i.partnerId])).rowCount) throw notFound('Party');
   if (!['registered', 'billing', 'shipping', 'works'].includes(i.kind)) throw badRequest('Address kind: registered, billing, shipping or works');
@@ -401,7 +402,7 @@ export async function addAddress(ctx: Ctx, i: AddressInput & { partnerId: string
   await audit(ctx, { action: 'partner.address.add', entityType: 'partner', entityId: i.partnerId, after: row });
   return row;
 }
-export async function updateAddress(ctx: Ctx, i: AddressInput & { addressId: string }) {
+async function updateAddressNow(ctx: Ctx, i: AddressInput & { addressId: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'partner.edit', ANY);
   const old = (await ctx.db.query('SELECT * FROM partner_address WHERE id=$1 FOR UPDATE', [i.addressId])).rows[0];
   if (!old) throw notFound('Address');
@@ -411,7 +412,7 @@ export async function updateAddress(ctx: Ctx, i: AddressInput & { addressId: str
   await audit(ctx, { action: 'partner.address.update', entityType: 'partner', entityId: old.partner_id, before: old, after: r.rows[0] });
   return r.rows[0];
 }
-export async function setDefaultAddress(ctx: Ctx, i: { addressId: string }) {
+async function setDefaultAddressNow(ctx: Ctx, i: { addressId: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'partner.edit', ANY);
   const a = (await ctx.db.query('SELECT * FROM partner_address WHERE id=$1 FOR UPDATE', [i.addressId])).rows[0];
   if (!a) throw notFound('Address');
@@ -419,7 +420,7 @@ export async function setDefaultAddress(ctx: Ctx, i: { addressId: string }) {
   await ctx.db.query('UPDATE partner_address SET is_default=true WHERE id=$1', [i.addressId]);
   await audit(ctx, { action: 'partner.address.default', entityType: 'partner', entityId: a.partner_id, after: { id: a.id, kind: a.kind } });
 }
-export async function removeAddress(ctx: Ctx, i: { addressId: string }) {
+async function removeAddressNow(ctx: Ctx, i: { addressId: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'partner.edit', ANY);
   const a = (await ctx.db.query('DELETE FROM partner_address WHERE id=$1 RETURNING *', [i.addressId])).rows[0];
   if (!a) throw notFound('Address');
@@ -427,7 +428,7 @@ export async function removeAddress(ctx: Ctx, i: { addressId: string }) {
   await audit(ctx, { action: 'partner.address.remove', entityType: 'partner', entityId: a.partner_id, before: a });
 }
 
-export async function suspendParty(ctx: Ctx, i: { partnerId: string; expectedVersion: number; reason: string }) {
+async function suspendPartyNow(ctx: Ctx, i: { partnerId: string; expectedVersion: number; reason: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'partner.suspend', ANY);
   const p = (await ctx.db.query('SELECT * FROM partner WHERE id=$1 FOR UPDATE', [i.partnerId])).rows[0];
   if (!p) throw notFound('Party');
@@ -438,7 +439,7 @@ export async function suspendParty(ctx: Ctx, i: { partnerId: string; expectedVer
   await audit(ctx, { action: 'partner.suspend', entityType: 'partner', entityId: p.id, before: { status: p.status }, after: { status: 'suspended' }, reason: i.reason });
   return r.rows[0];
 }
-export async function reactivateParty(ctx: Ctx, i: { partnerId: string; expectedVersion: number }) {
+async function reactivatePartyNow(ctx: Ctx, i: { partnerId: string; expectedVersion: number }) {
   await assertCan(ctx.db, ctx.actor.id, 'partner.suspend', ANY);
   const p = (await ctx.db.query('SELECT * FROM partner WHERE id=$1 FOR UPDATE', [i.partnerId])).rows[0];
   if (!p) throw notFound('Party');
@@ -572,3 +573,18 @@ export async function importParties(ctx: Ctx, csv: string, dryRun = false, scope
   if (errors.length || dryRun) await ctx.db.query('ROLLBACK TO SAVEPOINT imp_all');
   return { created: errors.length ? 0 : created, updated: errors.length ? 0 : updated, errors, dryRun };
 }
+
+// ── owner approval: these master commands wait for the owner (see core/governance.ts) ──
+export const createMaterialType = govern('mtype.create', createMaterialTypeNow, async (ctx: Ctx, i: TypeUnits & { code: string; name: string; kind: string; defaultUnit: string; tracking?: string; prefix?: string; attrs?: AttrDef[] }): Promise<Meta> => ({ entityType: 'material_type', summary: `New material type ${i.code?.toUpperCase()} · ${i.name}` }));
+export const updateMaterialType = govern('mtype.update', updateMaterialTypeNow, async (ctx: Ctx, i: TypeUnits & { id: string; name?: string; attrs?: AttrDef[]; status?: 'active' | 'inactive'; tracking?: string; defaultUnit?: string }): Promise<Meta> => ({ entityType: 'material_type', entityId: i.id, summary: `Change material type ${await label(ctx.db, 'material_type', i.id)}: ${fieldsOf(i)}` }));
+export const updateMaterial = govern('item.update', updateMaterialNow, async (ctx: Ctx, i: MaterialUnits & { itemId: string; expectedVersion: number; name?: string; description?: string; hsnCode?: string; gstRate?: string; reorderLevel?: string; attributes?: Record<string, unknown>; typeId?: string }): Promise<Meta> => ({ entityType: 'item', entityId: i.itemId, summary: `Change material ${await label(ctx.db, 'item', i.itemId)}: ${fieldsOf(i)}`, when: (await ctx.db.query('SELECT status FROM item WHERE id=$1', [i.itemId])).rows[0]?.status !== 'draft' }));
+export const setMaterialActive = govern('item.active', setMaterialActiveNow, async (ctx: Ctx, i: { itemId: string; expectedVersion: number; active: boolean; reason?: string }): Promise<Meta> => ({ entityType: 'item', entityId: i.itemId, summary: `${i.active ? 'Switch back on' : 'Switch off'} material ${await label(ctx.db, 'item', i.itemId)}${i.reason ? ': ' + i.reason : ''}` }));
+export const updateParty = govern('party.update', updatePartyNow, async (ctx: Ctx, i: PartnerProfile & { partnerId: string; expectedVersion: number; vendorType?: VendorType }): Promise<Meta> => ({ entityType: 'partner', entityId: i.partnerId, summary: `Change vendor ${await label(ctx.db, 'partner', i.partnerId)}: ${fieldsOf(i)}`, when: (await ctx.db.query('SELECT status FROM partner WHERE id=$1', [i.partnerId])).rows[0]?.status !== 'draft' }));
+export const addContact = govern('party.contact.add', addContactNow, async (ctx: Ctx, i: { partnerId: string; name: string; role?: string; phone?: string; email?: string; primary?: boolean }): Promise<Meta> => ({ entityType: 'partner', entityId: i.partnerId, summary: `Add contact ${i.name} to ${await label(ctx.db, 'partner', i.partnerId)}`, when: (await ctx.db.query('SELECT status FROM partner WHERE id=$1', [i.partnerId])).rows[0]?.status !== 'draft' }));
+export const removeContact = govern('party.contact.remove', removeContactNow, async (ctx: Ctx, i: { contactId: string }): Promise<Meta> => await (async () => { const pid = (await ctx.db.query('SELECT partner_id FROM partner_contact WHERE id=$1', [i.contactId])).rows[0]?.partner_id; return { entityType: 'partner', entityId: pid ?? null, summary: `Remove a contact of ${pid ? await label(ctx.db, 'partner', pid) : 'a vendor'}`, when: !pid || (await ctx.db.query('SELECT status FROM partner WHERE id=$1', [pid])).rows[0]?.status !== 'draft' }; })());
+export const addAddress = govern('party.address.add', addAddressNow, async (ctx: Ctx, i: AddressInput & { partnerId: string; kind: string }): Promise<Meta> => ({ entityType: 'partner', entityId: i.partnerId, summary: `Add ${i.kind} address to ${await label(ctx.db, 'partner', i.partnerId)}`, when: (await ctx.db.query('SELECT status FROM partner WHERE id=$1', [i.partnerId])).rows[0]?.status !== 'draft' }));
+export const updateAddress = govern('party.address.update', updateAddressNow, async (ctx: Ctx, i: AddressInput & { addressId: string }): Promise<Meta> => await (async () => { const pid = (await ctx.db.query('SELECT partner_id FROM partner_address WHERE id=$1', [i.addressId])).rows[0]?.partner_id; return { entityType: 'partner', entityId: pid ?? null, summary: `Change an address of ${pid ? await label(ctx.db, 'partner', pid) : 'a vendor'}`, when: !pid || (await ctx.db.query('SELECT status FROM partner WHERE id=$1', [pid])).rows[0]?.status !== 'draft' }; })());
+export const setDefaultAddress = govern('party.address.default', setDefaultAddressNow, async (ctx: Ctx, i: { addressId: string }): Promise<Meta> => await (async () => { const pid = (await ctx.db.query('SELECT partner_id FROM partner_address WHERE id=$1', [i.addressId])).rows[0]?.partner_id; return { entityType: 'partner', entityId: pid ?? null, summary: `Change the default address of ${pid ? await label(ctx.db, 'partner', pid) : 'a vendor'}`, when: !pid || (await ctx.db.query('SELECT status FROM partner WHERE id=$1', [pid])).rows[0]?.status !== 'draft' }; })());
+export const removeAddress = govern('party.address.remove', removeAddressNow, async (ctx: Ctx, i: { addressId: string }): Promise<Meta> => await (async () => { const pid = (await ctx.db.query('SELECT partner_id FROM partner_address WHERE id=$1', [i.addressId])).rows[0]?.partner_id; return { entityType: 'partner', entityId: pid ?? null, summary: `Remove an address of ${pid ? await label(ctx.db, 'partner', pid) : 'a vendor'}`, when: !pid || (await ctx.db.query('SELECT status FROM partner WHERE id=$1', [pid])).rows[0]?.status !== 'draft' }; })());
+export const suspendParty = govern('party.suspend', suspendPartyNow, async (ctx: Ctx, i: { partnerId: string; expectedVersion: number; reason: string }): Promise<Meta> => ({ entityType: 'partner', entityId: i.partnerId, summary: `Suspend vendor ${await label(ctx.db, 'partner', i.partnerId)}: ${i.reason}` }));
+export const reactivateParty = govern('party.reactivate', reactivatePartyNow, async (ctx: Ctx, i: { partnerId: string; expectedVersion: number }): Promise<Meta> => ({ entityType: 'partner', entityId: i.partnerId, summary: `Reactivate vendor ${await label(ctx.db, 'partner', i.partnerId)}` }));

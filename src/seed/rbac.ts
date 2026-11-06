@@ -46,7 +46,7 @@ export const ROLES: Record<string, { description: string; perms: string[] }> = {
   HRE: { description: 'HR executive (no salary access)',
          perms: ['hr.employee.view', 'hr.employee.create', 'hr.employee.edit', 'hr.attendance.view', 'hr.attendance.mark', 'hr.leave.view'] },
   OWN: { description: 'Business owner (sees everything, can override approvals)',
-         perms: ['ai.manage', 'bom.view', 'plan.view', 'production.view', 'barcode.view', 'catalog.manage', 'article.edit', 'combo.make', 'partner.create', 'partner.edit', 'partner.submit', 'mtype.manage', 'unit.create', 'item.create', 'item.edit', 'item.submit', 'rate.propose', 'vendor.inbox', 'owner.view', 'owner.override', 'escalation.raise', 'escalation.senior', 'escalation.view', 'audit.view', 'user.view',
+         perms: ['ai.manage', 'bom.view', 'plan.view', 'production.view', 'barcode.view', 'catalog.manage', 'article.edit', 'combo.make', 'partner.create', 'partner.edit', 'partner.submit', 'mtype.manage', 'unit.create', 'item.create', 'item.edit', 'item.submit', 'rate.propose', 'vendor.inbox', 'master.approve', 'owner.view', 'owner.override', 'escalation.raise', 'escalation.senior', 'escalation.view', 'audit.view', 'user.view',
                  'inventory.view', 'po.view', 'item.view', 'partner.view', 'receipt.view', 'qc.view',
                  'hr.employee.view', 'hr.attendance.view', 'hr.leave.view', 'hr.payroll.view', 'hr.salary.view'] },
   VEN: { description: 'Vendor user: own company\'s orders, prices, parcels and messages only', perms: ['vendor.portal'] },
@@ -63,7 +63,7 @@ for (const [k, def] of Object.entries(ROLES)) {
 /** Display name for a permission key's area, used by the admin console. */
 export const AREAS: Record<string, string> = {
   user: 'Users', access: 'Access', role: 'Roles', site: 'Sites', audit: 'Audit', org: 'Organisation', unit: 'Units', item: 'Items',
-  partner: 'Vendors & clients', mtype: 'Material types', catalog: 'Brands, categories & colours', article: 'Finished goods', vendor: 'Vendor app', combo: 'Combo packs', rate: 'Vendor rates', po: 'Purchase orders', receipt: 'Receiving', qc: 'Quality', putaway: 'Putaway',
+  partner: 'Vendors & clients', mtype: 'Material types', catalog: 'Brands, categories & colours', article: 'Finished goods', vendor: 'Vendor app', master: 'Master approvals', combo: 'Combo packs', rate: 'Vendor rates', po: 'Purchase orders', receipt: 'Receiving', qc: 'Quality', putaway: 'Putaway',
   owner: 'Owner', plan: 'Production planning', production: 'Production', bom: 'Products & BOM', barcode: 'Barcodes & labels', ai: 'AI models & assistant', escalation: 'Escalations', reservation: 'Reservations', adjustment: 'Adjustments', location: 'Locations', inventory: 'Inventory', hr: 'HR & payroll',
 };
 

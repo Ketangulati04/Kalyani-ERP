@@ -3,7 +3,8 @@ import { AppError, conflict } from './errors.js';
 
 export interface Actor { id: string; username: string }
 /** `override` is set only by the owner-override command: it waives the approver's band and separation-of-duties checks, and is always logged. */
-export interface Ctx { db: Db; actor: Actor; requestId: string; action: string; override?: boolean }
+/** `applyingChange` is set while an owner-approved master change is carried out, so the command does not ask for approval again. */
+export interface Ctx { db: Db; actor: Actor; requestId: string; action: string; override?: boolean; applyingChange?: boolean }
 export interface CommandResult<T> { result: T; replayed: boolean }
 
 /**

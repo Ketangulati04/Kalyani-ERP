@@ -24,6 +24,7 @@ import * as PF from './po-form.js';
 import * as MX from './views-masters.js';
 import * as CT from './views-catalog.js';
 import * as RT from './views-rates.js';
+import * as AP from './views-approvals.js';
 import * as VP from './views-vendor.js';
 import * as BM from './views-bom.js';
 import * as BK from './views-bulk.js';
@@ -48,6 +49,7 @@ const GROUPS: { title: string; key: 'vendor' | 'control' | 'reports' | 'masters'
   { title: 'Reports', key: 'reports', items: [
     { id: 'reports', label: 'Reports', hint: 'Figures and exports' } ] },
   { title: 'Masters', key: 'masters', items: [
+    { id: 'approvals', label: 'Master approvals', hint: 'Owner approves master changes' },
     { id: 'vendors', label: 'Vendors', hint: 'Who you buy from' },
     { id: 'rates', label: 'Vendor rates', hint: 'Purchase and job-work prices' },
     { id: 'finished', label: 'Finished goods', hint: 'Articles: colours, sizes, prices, barcodes' },
@@ -285,7 +287,7 @@ const DEMO_NOTE = 'Demo data lives only in this browser. Every account uses the 
 
 function shell(content: Raw): string {
   const me = PEOPLE[S.user] ?? { name: S.user, role: '' };
-  const items = (g: (typeof GROUPS)[number]) => g.items.filter((n) => (g.key === 'control' ? (n.id === 'owner' ? vis.owner : vis.esc) : g.key === 'masters' ? (n.id === 'vendors' || n.id === 'rates' ? vis.ven : n.id === 'finished' ? vis.prod : vis.mat) : g.key === 'ops' ? (n.id === 'vinbox' ? vis.vinbox : true) : g.key === 'admin' ? (n.id === 'aimodels' ? vis.ai : n.id === 'roles' || (n.id === 'audit' ? vis.audit : vis.users)) : true));
+  const items = (g: (typeof GROUPS)[number]) => g.items.filter((n) => (g.key === 'control' ? (n.id === 'owner' ? vis.owner : vis.esc) : g.key === 'masters' ? (n.id === 'vendors' || n.id === 'rates' ? vis.ven : n.id === 'finished' ? vis.prod : n.id === 'approvals' ? true : vis.mat) : g.key === 'ops' ? (n.id === 'vinbox' ? vis.vinbox : true) : g.key === 'admin' ? (n.id === 'aimodels' ? vis.ai : n.id === 'roles' || (n.id === 'audit' ? vis.audit : vis.users)) : true));
   return html`
   <aside class="sidebar">
     <div class="brand"><img class="brand-logo" src="kalyani-logo.png" alt="Kalyani" /><span class="erp-label">Operations ERP · demo</span></div>
@@ -350,7 +352,7 @@ async function computeVis() {
 const VIEWS: Record<View, () => Promise<Raw>> = {
   overview, po: poView, receiving: receivingView, quality: qualityView, stock: stockView, audit: auditView,
   employees: H.employeesView, attendance: H.attendanceView, leave: H.leaveView, payroll: H.payrollView,
-  owner: O.ownerView, escalations: O.escalationsView, reports: P.reportsView, barcodes: B.barcodesView, materials: MX.materialsView, mtypes: MX.typesView, vendors: MX.vendorsView, rates: RT.ratesView, vorders: VP.ordersView, vmaterials: VP.materialsView, vcourier: VP.courierView, vchat: VP.chatView, vinbox: VP.inboxView, finished: CT.finishedView, brands: CT.brandsView, categories: CT.categoriesView, colours: CT.coloursView, work: WK.workView, products: BM.productsView, planning: PN.planningView, aimodels: AI.aiView, users: A.usersView, roles: A.rolesView, signins: A.signinsView, account: A.accountView,
+  owner: O.ownerView, escalations: O.escalationsView, reports: P.reportsView, barcodes: B.barcodesView, materials: MX.materialsView, mtypes: MX.typesView, vendors: MX.vendorsView, rates: RT.ratesView, approvals: AP.approvalsView, vorders: VP.ordersView, vmaterials: VP.materialsView, vcourier: VP.courierView, vchat: VP.chatView, vinbox: VP.inboxView, finished: CT.finishedView, brands: CT.brandsView, categories: CT.categoriesView, colours: CT.coloursView, work: WK.workView, products: BM.productsView, planning: PN.planningView, aimodels: AI.aiView, users: A.usersView, roles: A.rolesView, signins: A.signinsView, account: A.accountView,
 };
 
 let queued = false;
@@ -414,6 +416,7 @@ document.addEventListener('click', async (ev) => {
   if (await B.onClick(t)) return;
   if (await MX.onClick(t)) return;
   if (await CT.onClick(t)) return;
+  if (await AP.onClick(t)) return;
   if (await RT.onClick(t)) return;
   if (await VP.onClick(t)) return;
   if (await BM.onClick(t)) return;

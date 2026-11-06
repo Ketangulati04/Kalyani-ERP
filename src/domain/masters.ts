@@ -1,8 +1,10 @@
 import type { Ctx } from '../core/command.js';
+import { govern, label, fieldsOf, type Meta } from '../core/governance.js';
 import type { Db } from '../db/pool.js';
 import { assertCan, assertIndependent, can } from '../core/permissions.js';
 import { audit, emit } from '../core/audit.js';
 import { badRequest, invalidState, notFound, staleVersion } from '../core/errors.js';
+import { lineAmount, qAdd } from '../core/qty.js';
 
 const ANY = { anySite: true } as const; // master data is company-level
 
@@ -38,7 +40,7 @@ export async function submitItem(ctx: Ctx, i: { itemId: string; expectedVersion:
   return r.rows[0];
 }
 
-export async function approveItem(ctx: Ctx, i: { itemId: string; expectedVersion: number }) {
+async function approveItemNow(ctx: Ctx, i: { itemId: string; expectedVersion: number }) {
   await assertCan(ctx.db, ctx.actor.id, 'item.approve', ANY);
   const it = await loadItem(ctx.db, i.itemId, i.expectedVersion);
   if (it.status !== 'submitted') throw invalidState(`Item is ${it.status}; only submitted items can be approved`);
@@ -92,7 +94,7 @@ export async function verifyPartnerBank(ctx: Ctx, i: { partnerId: string; expect
   return r.rows[0];
 }
 
-export async function approvePartner(ctx: Ctx, i: { partnerId: string; expectedVersion: number }) {
+async function approvePartnerNow(ctx: Ctx, i: { partnerId: string; expectedVersion: number }) {
   await assertCan(ctx.db, ctx.actor.id, 'partner.trade.approve', ANY);
   const p = await loadPartner(ctx.db, i.partnerId, i.expectedVersion);
   if (p.status !== 'verification') throw invalidState(`Partner is ${p.status}`);
@@ -145,12 +147,18 @@ export async function proposeRate(ctx: Ctx, i: { partnerId: string; itemId: stri
   return r.rows[0];
 }
 
-export async function approveRate(ctx: Ctx, i: { rateId: string }) {
+async function approveRateNow(ctx: Ctx, i: { rateId: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'rate.approve', ANY);
   const rt = (await ctx.db.query('SELECT * FROM rate WHERE id=$1 FOR UPDATE', [i.rateId])).rows[0];
   if (!rt) throw notFound('Rate');
   if (rt.status !== 'proposed') throw invalidState(`Rate is ${rt.status}`);
   assertIndependent(ctx.actor.id, rt.proposed_by, 'rate');
+  // Open transactions follow the master: draft purchase orders still carrying the old rate for this vendor and material (or its colours)
+  const drafts = rt.kind !== 'purchase' ? [] : (await ctx.db.query(
+    `SELECT l.id, l.po_id, l.item_id, l.qty::text AS qty, l.rate::text AS rate FROM po_line l JOIN purchase_order p ON p.id=l.po_id JOIN item x ON x.id=l.item_id
+      WHERE p.partner_id=$1 AND p.status='draft' AND (x.id=$2 OR x.parent_id=$2)`, [rt.partner_id, rt.item_id])).rows;
+  const oldRates = new Map<string, string | null>();
+  for (const l of drafts) oldRates.set(l.id, (await currentRate(ctx.db, rt.partner_id, l.item_id, l.qty))?.rate ?? null);
   // The newer approved rate ends the previous one the day before it starts; history is kept.
   await ctx.db.query(
     `UPDATE rate SET status='superseded', effective_to = LEAST(COALESCE(effective_to, $4::date - 1), $4::date - 1)
@@ -158,7 +166,19 @@ export async function approveRate(ctx: Ctx, i: { rateId: string }) {
     [rt.partner_id, rt.item_id, rt.id, rt.effective_from, rt.kind, rt.process, rt.min_qty]);
   const r = await ctx.db.query(`UPDATE rate SET status='approved', approved_by=$2 WHERE id=$1 RETURNING *`, [i.rateId, ctx.actor.id]);
   await audit(ctx, { action: 'rate.approve', entityType: 'rate', entityId: i.rateId, after: r.rows[0] });
-  return r.rows[0];
+  // reprice only the lines whose rate came from the master (a rate typed by hand on the order is left alone)
+  const touched = new Set<string>();
+  for (const l of drafts) {
+    const now = (await currentRate(ctx.db, rt.partner_id, l.item_id, l.qty))?.rate;
+    if (now && l.rate === oldRates.get(l.id) && now !== l.rate) { await ctx.db.query('UPDATE po_line SET rate=$2 WHERE id=$1', [l.id, now]); touched.add(l.po_id); }
+  }
+  for (const poId of touched) {
+    const ls = (await ctx.db.query('SELECT qty::text AS qty, rate::text AS rate FROM po_line WHERE po_id=$1', [poId])).rows;
+    const total = ls.reduce((a, x) => qAdd(a, lineAmount(x.qty, x.rate)), '0');
+    const po = (await ctx.db.query('UPDATE purchase_order SET total=$2, version=version+1 WHERE id=$1 RETURNING number', [poId, total])).rows[0];
+    await audit(ctx, { action: 'po.reprice', entityType: 'purchase_order', entityId: poId, after: { number: po.number, total, rate: r.rows[0].rate }, reason: 'A new approved rate replaced the old one on this draft order' });
+  }
+  return { ...r.rows[0], repriced: touched.size };
 }
 
 /**
@@ -175,3 +195,8 @@ export async function currentRate(db: Db, partnerId: string, itemId: string, qty
     [partnerId, itemId, qty, on, kind, process ?? null]);
   return r.rows[0] ?? null;
 }
+
+// ── owner approval: these master commands wait for the owner (see core/governance.ts) ──
+export const approveItem = govern('item.approve', approveItemNow, async (ctx: Ctx, i: { itemId: string; expectedVersion: number }): Promise<Meta> => ({ entityType: 'item', entityId: i.itemId, summary: `Approve material ${await label(ctx.db, 'item', i.itemId)}` }));
+export const approvePartner = govern('partner.approve', approvePartnerNow, async (ctx: Ctx, i: { partnerId: string; expectedVersion: number }): Promise<Meta> => ({ entityType: 'partner', entityId: i.partnerId, summary: `Approve vendor ${await label(ctx.db, 'partner', i.partnerId)}` }));
+export const approveRate = govern('rate.approve', approveRateNow, async (ctx: Ctx, i: { rateId: string }): Promise<Meta> => await (async () => { const r = (await ctx.db.query(`SELECT r.rate::text, r.unit, r.kind, r.process, r.effective_from::text AS f, i.code, p.name FROM rate r JOIN item i ON i.id=r.item_id JOIN partner p ON p.id=r.partner_id WHERE r.id=$1`, [i.rateId])).rows[0]; return { entityType: 'rate', entityId: i.rateId, summary: r ? `Approve ${r.kind === 'job' ? r.process.toLowerCase() + ' job-work ' : ''}rate ₹${Number(r.rate)}/${r.unit} for ${r.code} from ${r.name}, from ${r.f}` : 'Approve a rate' }; })());

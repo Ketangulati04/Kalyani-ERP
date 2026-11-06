@@ -1,4 +1,5 @@
 import type { Ctx } from '../core/command.js';
+import { govern, label, fieldsOf, type Meta } from '../core/governance.js';
 import { assertCan, can } from '../core/permissions.js';
 import { audit, emit } from '../core/audit.js';
 import { hashPassword, checkPasswordStrength } from '../core/auth.js';
@@ -232,9 +233,12 @@ export async function createLocation(ctx: Ctx, i: { siteId: string; code: string
   return r.rows[0];
 }
 
-export async function createUnit(ctx: Ctx, i: { code: string; name: string; precision: number }) {
+async function createUnitNow(ctx: Ctx, i: { code: string; name: string; precision: number }) {
   await assertCan(ctx.db, ctx.actor.id, 'unit.create');
   const r = await ctx.db.query(`INSERT INTO unit(code, name, precision) VALUES ($1,$2,$3) RETURNING *`, [i.code, i.name, i.precision]);
   await audit(ctx, { action: 'unit.create', entityType: 'unit', after: r.rows[0] });
   return r.rows[0];
 }
+
+// ── owner approval: these master commands wait for the owner (see core/governance.ts) ──
+export const createUnit = govern('unit.create', createUnitNow, async (ctx: Ctx, i: { code: string; name: string; precision: number }): Promise<Meta> => ({ entityType: 'unit', summary: `New unit ${i.code} · ${i.name}` }));

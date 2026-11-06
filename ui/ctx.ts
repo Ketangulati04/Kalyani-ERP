@@ -11,7 +11,7 @@ export const DEMO_PASSWORD = 'Demo-Passw0rd!';
 export type View =
   | 'overview' | 'po' | 'receiving' | 'quality' | 'stock'
   | 'employees' | 'attendance' | 'leave' | 'payroll'
-  | 'users' | 'roles' | 'audit' | 'signins' | 'account' | 'owner' | 'escalations' | 'reports' | 'barcodes' | 'materials' | 'mtypes' | 'vendors' | 'rates' | 'vorders' | 'vmaterials' | 'vcourier' | 'vchat' | 'vinbox' | 'finished' | 'brands' | 'categories' | 'colours' | 'aimodels' | 'products' | 'planning' | 'work';
+  | 'users' | 'roles' | 'audit' | 'signins' | 'account' | 'owner' | 'escalations' | 'reports' | 'barcodes' | 'materials' | 'mtypes' | 'vendors' | 'rates' | 'approvals' | 'vorders' | 'vmaterials' | 'vcourier' | 'vchat' | 'vinbox' | 'finished' | 'brands' | 'categories' | 'colours' | 'aimodels' | 'products' | 'planning' | 'work';
 
 export const K = { world: null as unknown as World, pool: null as unknown as LitePool };
 export const R = { render: async () => {}, scheduleRender: () => {} };
@@ -47,7 +47,7 @@ export function toast(msg: string, kind: 'ok' | 'bad' = 'ok', detail?: string) {
 }
 /** Run one business command as the signed-in person; refusals from the rules engine show as toasts. */
 export async function act<T = unknown>(label: string, fn: (c: Ctx) => Promise<T>): Promise<T | undefined> {
-  try { const r = await K.world.as(S.user, fn); toast(label); await R.render(); return r; }
+  try { const r = await K.world.as(S.user, fn); const p = r as { pending?: boolean; message?: string } | undefined; toast(p && typeof p === 'object' && p.pending ? p.message ?? 'Sent to the owner for approval' : label); await R.render(); return r; }
   catch (e) { const err = e as { code?: string; message?: string }; toast(err.message ?? 'Failed', 'bad', err.code); return undefined; }
 }
 

@@ -4,6 +4,7 @@
 // the parent's SKUs of the same size and cup, in the colours and quantities the combo holds.
 // Making combos takes the children out of stock and puts the combo into stock, in one balanced movement.
 import type { Ctx } from '../core/command.js';
+import { govern, label, fieldsOf, type Meta } from '../core/governance.js';
 import type { Db } from '../db/pool.js';
 import { assertCan, visibleSites } from '../core/permissions.js';
 import { audit } from '../core/audit.js';
@@ -36,7 +37,7 @@ const clean = (lines: ComboLine[]) => lines.map((l) => ({ colour: l.colour.trim(
  * Make a combo of an article. Brand, category, HSN, commodity and GST come from the parent. Sizes and cups default to all of the
  * parent's. Its combo SKUs and their barcodes are made straight away.
  */
-export async function createCombo(ctx: Ctx, i: { parentId: string; code: string; name: string; lines: ComboLine[]; sizes?: string[]; cups?: string[]; packing?: string; rate?: string | null; mrp?: string | null; launchedOn?: string | null; description?: string }) {
+async function createComboNow(ctx: Ctx, i: { parentId: string; code: string; name: string; lines: ComboLine[]; sizes?: string[]; cups?: string[]; packing?: string; rate?: string | null; mrp?: string | null; launchedOn?: string | null; description?: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'article.edit', ANY);
   const p = (await ctx.db.query('SELECT * FROM product_style WHERE id=$1', [i.parentId])).rows[0];
   if (!p) throw notFound('Parent article');
@@ -65,7 +66,7 @@ export async function createCombo(ctx: Ctx, i: { parentId: string; code: string;
 }
 
 /** Change what goes in a combo. Allowed until the first combos have been packed, so packed stock always matches its contents. */
-export async function setComboLines(ctx: Ctx, i: { styleId: string; lines: ComboLine[] }) {
+async function setComboLinesNow(ctx: Ctx, i: { styleId: string; lines: ComboLine[] }) {
   await assertCan(ctx.db, ctx.actor.id, 'article.edit', ANY);
   const s = (await ctx.db.query('SELECT * FROM product_style WHERE id=$1 FOR UPDATE', [i.styleId])).rows[0];
   if (!s?.combo_of) throw notFound('Combo');
@@ -174,3 +175,18 @@ export async function makeCombos(ctx: Ctx, i: { siteId: string; comboSkuId: stri
   await audit(ctx, { action: 'combo.make', entityType: 'sku', entityId: k.id, after: { number, combo: k.code, qty: i.qty, used } });
   return { ...r, sku: k.code, used };
 }
+
+// ── owner approval: these master commands wait for the owner (see core/governance.ts) ──
+export const createCombo = govern('combo.create', createComboNow, async (ctx: Ctx, i: { parentId: string; code: string; name: string; lines: ComboLine[]; sizes?: string[]; cups?: string[]; packing?: string; rate?: string | null; mrp?: string | null; launchedOn?: string | null; description?: string }): Promise<Meta> => ({ entityType: 'product_style', summary: `New combo ${i.code?.toUpperCase()} · ${i.name} of ${await label(ctx.db, 'product_style', i.parentId)}` }));
+export const setComboLines = govern('combo.lines', setComboLinesNow, async (ctx: Ctx, i: { styleId: string; lines: ComboLine[] }): Promise<Meta> => ({ entityType: 'product_style', entityId: i.styleId, summary: `Change what goes in combo ${await label(ctx.db, 'product_style', i.styleId)}` }));
+
+/** Change a combo: its contents (until packed), name, prices, packing, status and sizes; new sizes get their combo SKUs. One change. */
+async function saveComboNow(ctx: Ctx, i: { styleId: string; lines?: ComboLine[]; name?: string; packing?: string; rate?: string | null; mrp?: string | null; launchedOn?: string | null; sizes?: string[]; status?: 'active' | 'close' | 'disable' }) {
+  if (i.lines) await setComboLines(ctx, { styleId: i.styleId, lines: i.lines });
+  const cur = (await ctx.db.query('SELECT version, sizes FROM product_style WHERE id=$1', [i.styleId])).rows[0]; if (!cur) throw notFound('Combo');
+  const keep = cur.sizes as string[]; const all = [...keep, ...(i.sizes ?? []).filter((z) => !keep.includes(z))];
+  const s = await bom.updateStyle(ctx, { styleId: i.styleId, expectedVersion: cur.version, name: i.name, packing: i.packing, rate: i.rate, mrp: i.mrp, launchedOn: i.launchedOn, sizes: all, status: i.status });
+  if (s.status !== 'disable') await bom.createSkus(ctx, { styleId: i.styleId });
+  return s;
+}
+export const saveCombo = govern('combo.update', saveComboNow, async (ctx: Ctx, i: Parameters<typeof saveComboNow>[1]): Promise<Meta> => ({ entityType: 'product_style', entityId: i.styleId, summary: `Change combo ${await label(ctx.db, 'product_style', i.styleId)}: ${fieldsOf(i)}` }));

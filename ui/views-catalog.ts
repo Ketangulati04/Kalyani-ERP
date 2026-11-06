@@ -211,14 +211,7 @@ export async function onSubmit(form: string, f?: HTMLElement): Promise<boolean> 
       if (r) { st.form = ''; st.draft = {}; st.sel = r.id; await R.render(); toDetail(); } return true;
     }
     const v = await verOf('product_style', sid); const status = (val('cb-status') || undefined) as 'active' | 'close' | 'disable' | undefined;
-    const r = await act('Combo saved', async (c) => {
-      if (f!.querySelector('input[data-cbline]')) await combo.setComboLines(c, { styleId: sid, lines });
-      const cur = (await c.db.query('SELECT version, sizes FROM product_style WHERE id=$1', [sid])).rows[0];
-      const keep = cur.sizes as string[]; const all = [...keep, ...sizes.filter((z) => !keep.includes(z))];
-      const s = await bom.updateStyle(c, { styleId: sid, expectedVersion: cur.version ?? v, ...common, sizes: all, status });
-      if (s.status !== 'disable') await bom.createSkus(c, { styleId: sid });
-      return s;
-    });
+    const r = await act('Combo saved', (c) => combo.saveCombo(c, { styleId: sid, lines: f!.querySelector('input[data-cbline]') ? lines : undefined, ...common, sizes, status }));
     if (r) { st.form = ''; st.draft = {}; await R.render(); toDetail(); } return true;
   }
   if (form !== 'ct-article') return false;
@@ -229,11 +222,11 @@ export async function onSubmit(form: string, f?: HTMLElement): Promise<boolean> 
     sizes: [...new Set([...checks('ct-size'), ...val('ct-size-other').split(',').map((x) => x.trim()).filter(Boolean)])], colours: checks('ct-col'), cups: checks('ct-cup'),
   };
   if (!sid) {
-    const r = await act('Article saved with its SKUs and barcodes', async (c) => { const s = await bom.createStyle(c, { code: val('ct-code'), ...fields }); await bom.createSkus(c, { styleId: s.id }); return s; });
+    const r = await act('Article saved with its SKUs and barcodes', (c) => bom.createArticle(c, { code: val('ct-code'), ...fields }));
     if (r) { st.form = ''; st.draft = {}; st.sel = r.id; await R.render(); } return true;
   }
   const v = await verOf('product_style', sid); const status = (val('ct-status') || undefined) as 'active' | 'close' | 'disable' | undefined;
-  const r = await act('Article saved', async (c) => { const s = await bom.updateStyle(c, { styleId: sid, expectedVersion: v, ...fields, status }); if (s.status !== 'disable') await bom.createSkus(c, { styleId: sid }); return s; });
+  const r = await act('Article saved', (c) => bom.saveArticle(c, { styleId: sid, expectedVersion: v, ...fields, status }));
   if (r) { st.form = ''; st.draft = {}; await R.render(); toDetail(); } return true;
 }
 

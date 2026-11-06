@@ -1,6 +1,7 @@
 // Catalogue masters for finished goods: brands, categories and colours, plus the piece and box barcodes of every SKU.
 // These feed the finished-goods article (a product style), the same way the CRM app's article master works.
 import type { Ctx } from '../core/command.js';
+import { govern, label, fieldsOf, type Meta } from '../core/governance.js';
 import type { Db } from '../db/pool.js';
 import { assertCan } from '../core/permissions.js';
 import { audit } from '../core/audit.js';
@@ -52,7 +53,7 @@ function checkCategoryFields(i: { hsnCode?: string | null; commodity?: string | 
 }
 
 /** Add a brand, category or colour. Codes are fixed once made; names must be unique. */
-export async function createMaster(ctx: Ctx, kind: Kind, i: MasterInput) {
+async function createMasterNow(ctx: Ctx, kind: Kind, i: MasterInput) {
   await assertCan(ctx.db, ctx.actor.id, 'catalog.manage', ANY);
   const code = (i.code ?? '').trim().toUpperCase(); const name = (i.name ?? '').trim();
   if (!CODE_RE[kind].re.test(code)) throw badRequest(`${NOUN[kind]} code: ${CODE_RE[kind].hint}`);
@@ -72,7 +73,8 @@ export async function createMaster(ctx: Ctx, kind: Kind, i: MasterInput) {
 }
 
 /** Rename, change a category's defaults, or switch on/off. Switching off keeps existing articles as they are but hides it from new ones. */
-export async function updateMaster(ctx: Ctx, kind: Kind, i: { id: string; expectedVersion: number; name?: string; hsnCode?: string | null; commodity?: string | null; gstRate?: string | null; active?: boolean }) {
+type MasterEdit = { id: string; expectedVersion: number; name?: string; hsnCode?: string | null; commodity?: string | null; gstRate?: string | null; active?: boolean };
+async function updateMasterNow(ctx: Ctx, kind: Kind, i: MasterEdit) {
   await assertCan(ctx.db, ctx.actor.id, 'catalog.manage', ANY);
   const t = TABLE[kind];
   const row = (await ctx.db.query(`SELECT * FROM ${t} WHERE id=$1 FOR UPDATE`, [i.id])).rows[0];
@@ -138,7 +140,7 @@ export async function fillEans(ctx: Ctx, styleId: string) {
 }
 
 /** Use a barcode that is already printed on a label (scanned in) instead of the one the system made. */
-export async function setEan(ctx: Ctx, i: { skuId: string; kind: 'piece' | 'box'; code: string }) {
+async function setEanNow(ctx: Ctx, i: { skuId: string; kind: 'piece' | 'box'; code: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'article.edit', ANY);
   const code = (i.code ?? '').trim();
   if (!['piece', 'box'].includes(i.kind)) throw badRequest('Barcode kind: piece or box');
@@ -159,3 +161,18 @@ export async function findEan(db: Db, userId: string, code: string) {
   await assertCan(db, userId, 'item.view', ANY);
   return (await db.query(`SELECT e.code, e.kind, k.id AS sku_id, k.code AS sku, s.code AS article, s.name, s.pcs_per_pack FROM sku_ean e JOIN sku k ON k.id=e.sku_id JOIN product_style s ON s.id=k.style_id WHERE e.code=$1`, [code.trim()])).rows[0] ?? null;
 }
+
+// ── owner approval: these master commands wait for the owner (see core/governance.ts) ──
+export const setEan = govern('sku.barcode', setEanNow, async (ctx: Ctx, i: { skuId: string; kind: 'piece' | 'box'; code: string }): Promise<Meta> => await (async () => { const k = (await ctx.db.query('SELECT code FROM sku WHERE id=$1', [i.skuId])).rows[0]; return { entityType: 'sku', entityId: i.skuId, summary: `Use printed ${i.kind} barcode ${i.code} for ${k?.code ?? 'a SKU'}` }; })());
+
+const createMasterG = govern('catalog.master.create', (ctx: Ctx, a: MasterInput & { kind: Kind }) => createMasterNow(ctx, a.kind, a),
+  async (_ctx: Ctx, a: MasterInput & { kind: Kind }): Promise<Meta> => ({ entityType: TABLE[a.kind], summary: `New ${NOUN[a.kind].toLowerCase()} ${String(a.code ?? '').toUpperCase()} · ${a.name}` }));
+const updateMasterG = govern('catalog.master.update', (ctx: Ctx, a: MasterEdit & { kind: Kind }) => updateMasterNow(ctx, a.kind, a),
+  async (ctx: Ctx, a: MasterEdit & { kind: Kind }): Promise<Meta> => {
+    const what = a.active === false ? 'Switch off' : a.active === true ? 'Switch on' : `Change ${fieldsOf(a)} of`;
+    return { entityType: TABLE[a.kind], entityId: a.id, summary: `${what} ${NOUN[a.kind].toLowerCase()} ${await label(ctx.db, TABLE[a.kind] as 'brand', a.id)}` };
+  });
+/** Add a brand, category or colour (the owner approves when someone else adds one). */
+export const createMaster = (ctx: Ctx, kind: Kind, i: MasterInput) => createMasterG(ctx, { ...i, kind });
+/** Rename, change a category's defaults, or switch on/off (the owner approves when someone else does it). */
+export const updateMaster = (ctx: Ctx, kind: Kind, i: MasterEdit) => updateMasterG(ctx, { ...i, kind });

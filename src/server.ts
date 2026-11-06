@@ -24,6 +24,7 @@ import { startDailyPlan } from './jobs/daily-plan.js';
 import * as prefs from './domain/prefs.js';
 import * as admin from './domain/admin.js';
 import * as masters from './domain/masters.js';
+import * as gov from './core/governance.js';
 import * as po from './domain/po.js';
 import * as rcv from './domain/receipt.js';
 import * as qc from './domain/qc.js';
@@ -186,6 +187,11 @@ export async function buildServer(pool: Pool): Promise<FastifyInstance> {
   cmd('/api/escalations/:id/cancel', 'escalation.cancel', z.object({ reason: z.string().min(3) }), (c, b, p) => owner.cancelEscalation(c, { escalationId: p.id, reason: b.reason }));
   cmd('/api/escalations/sweep', 'escalation.sweep', z.object({ asOf: z.string().optional() }), (c, b) => owner.sweepEscalations(c, b));
   cmd('/api/owner/override', 'owner.override', z.object({ entityType: itemType, entityId: id, decision: z.enum(['approve', 'reject']), reason: z.string().min(10) }), (c, b) => owner.ownerOverride(c, b));
+  // ── owner approval of masters ──
+  app.get('/api/master-changes', read((db, a, r) => gov.listChanges(db, a.id, { status: (r.query as { status?: string }).status })));
+  cmd('/api/master-changes/:id/approve', 'change.approve', z.object({ note: z.string().optional() }), (c, b, p) => gov.approveChange(c, { changeId: p.id, note: b.note }));
+  cmd('/api/master-changes/:id/reject', 'change.reject', z.object({ reason: z.string().min(3) }), (c, b, p) => gov.rejectChange(c, { changeId: p.id, reason: b.reason }));
+  cmd('/api/master-changes/switch', 'governance.switch', z.object({ on: z.boolean() }), (c, b) => gov.switchOwnerApproval(c, b));
   app.get('/api/me', read((db, a) => q.myAccess(db, a.id).then((access) => ({ user: a.username, access }))));
   app.get('/api/items', read((db, a) => q.listItems(db, a.id)));
   app.get('/api/partners', read((db, a) => q.listPartners(db, a.id)));
