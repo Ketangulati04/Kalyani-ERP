@@ -71,6 +71,12 @@ describe('combo articles: parent and child SKUs', () => {
     await rejects(w.as('md', (c) => bom.startBom(c, { styleId: c3.id })), 'has no BOM of its own');
     await rejects(w.as('md', (c) => combo.createCombo(c, { parentId: c3.id, code: 'X-1', name: 'Combo of a combo', lines: [{ colour: 'BLK', qty: 2 }] })), 'itself a combo');
   });
+  it('left blank, rate and MRP per combo are the parent\'s per piece × pieces in one combo', async () => {
+    const c2 = await w.as('md', (c) => combo.createCombo(c, { parentId: brf, code: 'BRF-01-C2', name: 'Rib brief black 2-pack', lines: [{ colour: 'BLK', qty: 2 }], sizes: ['M'] }));
+    expect(c2).toMatchObject({ rate: '136.00', mrp: '250.00' });                            // BRF-01 is ₹68 and ₹125 a piece
+    const c4 = await w.as('md', (c) => combo.createCombo(c, { parentId: brf, code: 'BRF-01-C4', name: 'Rib brief 4-pack', lines: [{ colour: 'BLK', qty: 2 }, { colour: 'NVY', qty: 2 }], sizes: ['M'], rate: '250', mrp: '449' }));
+    expect(c4).toMatchObject({ rate: '250.00', mrp: '449.00' });                            // a price typed in is kept
+  });
   it('packs combos from free stock in one movement, and refuses when stock is short', async () => {
     await stock('BRF-01-BLK-M', '30'); await stock('BRF-01-WHT-M', '30'); await stock('BRF-01-NVY-M', '20');
     expect((await combo.getCombo(w.pool, uid('sto'), c3.id)).skus.find((x) => x.sku === 'BRF-01-C3-M')!.canMake).toBe(20);

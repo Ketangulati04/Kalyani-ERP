@@ -253,11 +253,31 @@ export async function onChange(t: HTMLInputElement): Promise<boolean> {
   set[t.id](); await R.render(); return true;
 }
 export async function onInput(t: HTMLInputElement): Promise<boolean> {
+  if (t.dataset.cbline !== undefined) { comboCalc(); return true; }
+  if (t.id === 'cb-rate' || t.id === 'cb-mrp') { t.dataset.auto = t.value.trim() ? '0' : '1'; if (t.dataset.auto === '1') comboCalc(); return true; }
   if (t.id !== 'ct-q') return false;
   st.f.q = t.value; await R.render(); const el = document.getElementById('ct-q') as HTMLInputElement | null; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } return true;
 }
 
 // ───────────────────────── combos ─────────────────────────
+const inr2 = (n: number) => '₹' + n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** "3 pieces · rate ₹68.00 × 3 = ₹204.00 · MRP ₹125.00 × 3 = ₹375.00", from the parent's piece rate and MRP. */
+function comboCalcText(pcs: number, parent: { code?: string; rate?: string | null; mrp?: string | null }) {
+  if (!pcs) return 'Enter how many pieces of each colour go in one combo. Rate and MRP per combo are then worked out from the parent\'s piece rate and MRP.';
+  const part = (label: string, v?: string | null) => (v ? `${label} ${inr2(Number(v))} × ${pcs} = ${inr2(Number(v) * pcs)}` : `${label}: the parent has none`);
+  return `${pcs} piece${pcs === 1 ? '' : 's'} in one combo · ${part('rate', parent.rate)} · ${part('MRP', parent.mrp)}. Change either if the combo is priced differently.`;
+}
+/** Work the pieces, rate and MRP out again while the contents are typed. A rate or MRP typed by hand is kept. */
+function comboCalc() {
+  const f = document.querySelector('form[data-form=ct-combo]') as HTMLElement | null; if (!f) return;
+  const boxes = [...f.querySelectorAll('input[data-cbline]')] as HTMLInputElement[];
+  const pcs = boxes.length ? boxes.reduce((a, e) => a + Math.max(0, Math.floor(Number(e.value) || 0)), 0) : Number(f.dataset.pcs || 0);
+  const set = (id: string, per: string | undefined) => { const el = document.getElementById(id) as HTMLInputElement | null; if (el && el.dataset.auto === '1') el.value = per && pcs ? (Number(per) * pcs).toFixed(2) : ''; };
+  (document.getElementById('cb-pcs') as HTMLInputElement | null)?.setAttribute('value', String(pcs));
+  const pc = document.getElementById('cb-pcs') as HTMLInputElement | null; if (pc) pc.value = String(pcs);
+  set('cb-rate', f.dataset.prate); set('cb-mrp', f.dataset.pmrp);
+  const c = document.getElementById('cb-calc'); if (c) c.textContent = comboCalcText(pcs, { rate: f.dataset.prate, mrp: f.dataset.pmrp });
+}
 type CD = FD & { create: boolean; make: boolean; planOk: boolean; list: Row[] };
 /** "1 Black + 1 White + 1 Navy" */
 export const mixText = (row: Row) => ((row.combo_lines ?? []) as { colour: string; qty: number }[]).map((l) => `${l.qty} ${(row.colours as { code: string; name: string }[]).find((c) => c.code === l.colour)?.name ?? l.colour}`).join(' + ');
@@ -267,17 +287,20 @@ function comboForm(parent: Row, s: Row | null, packed: boolean): Raw {
   const v = (k: string, dflt: unknown = '') => st.draft[k] ?? String(dflt ?? '');
   const lines = new Map(((s?.combo_lines ?? []) as { colour: string; qty: number }[]).map((l) => [l.colour, l.qty]));
   const sizes = (s?.sizes ?? parent.sizes) as string[]; const cups = (s?.cups ?? parent.cups) as string[];
-  return html`<form class="card form" data-form="ct-combo" data-parent="${parent.id}" data-id="${s?.id ?? ''}" id="ct-detail"><h2>${s ? `Change combo ${s.code}` : `New combo of ${parent.code} · ${parent.name}`}</h2>
+  const pcs = [...lines.values()].reduce((a, q) => a + q, 0);
+  return html`<form class="card form" data-form="ct-combo" data-parent="${parent.id}" data-id="${s?.id ?? ''}" data-prate="${parent.rate ?? ''}" data-pmrp="${parent.mrp ?? ''}" data-pcs="${pcs}" id="ct-detail"><h2>${s ? `Change combo ${s.code}` : `New combo of ${parent.code} · ${parent.name}`}</h2>
     <p class="sub">A combo is made from the colour SKUs of ${parent.code}, size by size. It is an article of its own, with its own code, rate, MRP and barcodes. Brand, category and HSN come from ${parent.code}.</p>
     <div class="grid2">${s ? html`<label>Combo code<input value="${s.code}" disabled /></label>` : html`<label>Combo code<input id="cb-code" placeholder="${parent.code}-C3" value="${v('cb-code')}" required /></label>`}
       <label>Combo name<input id="cb-name" value="${v('cb-name', s?.name)}" placeholder="${parent.name} 3-pack" required /></label>
       <label>Packing of the combo<select id="cb-pack">${opts(cat.PACKINGS.map((p) => ({ id: p.name, label: p.pcs > 1 ? `${p.name} (${p.pcs} combos)` : p.name })), v('cb-pack', s?.packing ?? 'Single piece'))}</select></label>
-      <label>Rate per combo (₹)<input id="cb-rate" inputmode="decimal" value="${v('cb-rate', s?.rate)}" /></label>
-      <label>MRP per combo (₹)<input id="cb-mrp" inputmode="decimal" value="${v('cb-mrp', s?.mrp)}" placeholder="Printed MRP of one combo" /></label>
+      <label>Pieces in one combo <small>· auto</small><input id="cb-pcs" value="${pcs}" disabled /></label>
+      <label>Rate per combo (₹) <small>· auto, can change</small><input id="cb-rate" inputmode="decimal" data-auto="${s ? '0' : '1'}" value="${v('cb-rate', s?.rate)}" /></label>
+      <label>MRP per combo (₹) <small>· auto, can change</small><input id="cb-mrp" inputmode="decimal" data-auto="${s ? '0' : '1'}" value="${v('cb-mrp', s?.mrp)}" placeholder="Printed MRP of one combo" /></label>
       <label>Launched on <small>(optional)</small><input id="cb-launch" type="date" value="${v('cb-launch', s?.launched_on)}" /></label>
       ${s ? html`<label>Status<select id="cb-status">${opts(Object.entries(cat.ARTICLE_STATUS).map(([k, t]) => ({ id: k, label: `${STATUS_LABEL[k]}: ${t}` })), v('cb-status', s.status))}</select></label>` : ''}</div>
     <fieldset><legend>What goes in one combo <small>(pieces of each colour; 0 = not in the combo)</small></legend>
       ${packed ? html`<p class="sub">Combos of this kind have been packed, so the contents are fixed: ${mixText(s!)}. Make a new combo article for different contents.</p>` : html`<div class="row">${(parent.colours as { code: string; name: string }[]).map((c) => html`<label class="chk">${c.name} <small class="mono">${c.code}</small> <input class="nm" type="number" min="0" max="50" data-cbline="${c.code}" value="${st.draft['cbl-' + c.code] ?? lines.get(c.code) ?? 0}" aria-label="Pieces of ${c.name}" /></label>`)}</div>`}</fieldset>
+    <p class="sub" id="cb-calc">${comboCalcText(pcs, parent)}</p>
     <fieldset><legend>Sizes the combo comes in <small>(from ${parent.code})</small></legend><div class="row">${(parent.sizes as string[]).map((z) => html`<label class="chk"><input type="checkbox" name="cb-size" value="${z}" ${sizes.includes(z) ? raw('checked') : ''} ${s && (s.sizes as string[]).includes(z) ? raw('disabled') : ''} /> ${z}</label>`)}</div></fieldset>
     ${(parent.cups as string[]).length ? html`<fieldset><legend>Cups</legend><div class="row">${(parent.cups as string[]).map((c) => html`<label class="chk"><input type="checkbox" name="cb-cup" value="${c}" ${cups.includes(c) ? raw('checked') : ''} ${s ? raw('disabled') : ''} /> ${c}</label>`)}</div></fieldset>` : ''}
     <p class="sub">Saving makes a combo SKU for every size${(parent.cups as string[]).length ? ' and cup' : ''}, each with its own piece and box barcode.</p>

@@ -44,6 +44,7 @@ export async function createCombo(ctx: Ctx, i: { parentId: string; code: string;
   if (p.status === 'disable') throw invalidState(`${p.code} is disabled`);
   const lines = clean(i.lines ?? []);
   checkLines(lines, (p.colours as { code: string }[]).map((c) => c.code));
+  const pieces = lines.reduce((a, l) => a + l.qty, 0);
   const sizes = i.sizes?.length ? i.sizes : p.sizes as string[];
   const bad = sizes.find((z) => !(p.sizes as string[]).includes(z)); if (bad) throw badRequest(`Size ${bad} is not on ${p.code}`);
   const pcups = p.cups as string[];
@@ -52,7 +53,9 @@ export async function createCombo(ctx: Ctx, i: { parentId: string; code: string;
   const s = await bom.createStyle(ctx, {
     code: i.code, name: i.name, brandId: p.brand_id, categoryId: p.category_id, commodity: p.commodity, hsnCode: p.hsn_code ?? undefined, gstRate: p.gst_rate ?? undefined,
     description: i.description, colours: lines.map((l) => l.colour), cups, sizes: (p.sizes as string[]).filter((z) => sizes.includes(z)),
-    packing: i.packing ?? 'Single piece', rate: i.rate ?? null, mrp: i.mrp ?? null, launchedOn: i.launchedOn ?? null,
+    packing: i.packing ?? 'Single piece', launchedOn: i.launchedOn ?? null,
+    // left blank, the combo's rate and MRP are the parent's per piece × pieces in one combo
+    rate: i.rate || (p.rate ? (Number(p.rate) * pieces).toFixed(2) : null), mrp: i.mrp || (p.mrp ? (Number(p.mrp) * pieces).toFixed(2) : null),
   });
   await ctx.db.query('UPDATE product_style SET combo_of=$2 WHERE id=$1', [s.id, p.id]);
   for (const l of lines) await ctx.db.query('INSERT INTO combo_line(style_id, colour_code, qty) VALUES ($1,$2,$3)', [s.id, l.colour, l.qty]);
