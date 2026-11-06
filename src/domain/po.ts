@@ -61,7 +61,7 @@ export async function createPO(ctx: Ctx, i: { siteId: string; partnerId: string;
   await assertCan(ctx.db, ctx.actor.id, 'po.create', { siteId: i.siteId });
   const partner = (await ctx.db.query('SELECT * FROM partner WHERE id=$1', [i.partnerId])).rows[0];
   if (!partner) throw notFound('Vendor');
-  if (partner.status !== 'active' || !partner.is_vendor) throw invalidState(`Partner ${partner.code} is not an active vendor`);
+  if (partner.status !== 'active' || !partner.is_vendor) throw invalidState(`Partner ${partner.code} is not an active purchase vendor`);
   const lines = await buildLines(ctx, i.partnerId, i.lines);
   const number = await nextNumber(ctx, i.siteId, 'PO');
   const po = (await ctx.db.query(

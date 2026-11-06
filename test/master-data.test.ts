@@ -90,7 +90,7 @@ describe('vendors', () => {
     expect(v.status).toBe('active');
     const r = await w.as('buy', (c) => md.updateParty(c, { partnerId: v.id, expectedVersion: v.version, bankAccount: '999988887777' }));
     expect(r.sentBack).toBe(true); expect(r.status).toBe('verification'); expect(r.bank_verified_by).toBeNull();
-    await rejects(w.as('buy', (c) => po.createPO(c, { siteId: w.siteId, partnerId: v.id, lines: [{ itemId: w.items.trim, qty: '10', rate: '4' }] } as never)), 'not an active vendor');
+    await rejects(w.as('buy', (c) => po.createPO(c, { siteId: w.siteId, partnerId: v.id, lines: [{ itemId: w.items.trim, qty: '10', rate: '4' }] } as never)), 'not an active purchase vendor');
     const a = (await w.pool.query(`SELECT after FROM audit_log WHERE action='partner.update' AND entity_id=$1 ORDER BY id DESC LIMIT 1`, [v.id])).rows[0].after;
     expect(JSON.stringify(a)).not.toContain('999988887777');
     await w.as('fc', (c) => masters.verifyPartnerBank(c, { partnerId: v.id, expectedVersion: r.version }));
@@ -113,7 +113,7 @@ describe('vendors', () => {
     const s = await w.as('com', (c) => md.suspendParty(c, { partnerId: c1.id, expectedVersion: c1.version, reason: 'Cheque bounced' }));
     expect(s.status).toBe('suspended');
     const po = await import('../src/domain/po.js');
-    await rejects(w.as('buy', (c) => po.createPO(c, { siteId: w.siteId, partnerId: c1.id, lines: [{ itemId: w.items.trim, qty: '10' }] })), 'not an active vendor');
+    await rejects(w.as('buy', (c) => po.createPO(c, { siteId: w.siteId, partnerId: c1.id, lines: [{ itemId: w.items.trim, qty: '10' }] })), 'not an active purchase vendor');
     expect((await w.as('com', (c) => md.reactivateParty(c, { partnerId: c1.id, expectedVersion: s.version }))).status).toBe('active');
   });
   it('lists vendors with totals, search and one waiting for checks; bank is masked for non-finance', async () => {
@@ -126,6 +126,40 @@ describe('vendors', () => {
     const v = (await w.pool.query(`SELECT id FROM partner WHERE code='V-001'`)).rows[0];
     expect((await md.getParty(w.pool, uid('buy'), v.id))!.p.bank_account).toMatch(/^••••/);
     expect((await md.getParty(w.pool, uid('fc'), v.id))!.p.bank_account).toMatch(/^\d+$/);
+  });
+});
+
+describe('vendor types: purchase and sub-contracting', () => {
+  it('lists purchase and sub-contracting vendors, separately or together', async () => {
+    const all = (await md.listParties(w.pool, uid('buy'), { role: 'vendor' }))!;
+    const sub = (await md.listParties(w.pool, uid('buy'), { role: 'vendor', type: 'subcontract' }))!;
+    const pur = (await md.listParties(w.pool, uid('buy'), { role: 'vendor', type: 'purchase' }))!;
+    expect(all.find((x) => x.name === 'Shakti Dyeing and Processing')!.vendor_type).toBe('subcontract');
+    expect(all.find((x) => x.code === 'V-001')!.vendor_type).toBe('both');
+    expect(sub.map((x) => x.name).sort()).toEqual(['Shakti Dyeing and Processing', 'Sunrise Textiles']);
+    expect(pur.some((x) => x.name === 'Shakti Dyeing and Processing')).toBe(false);
+    expect(pur.some((x) => x.code === 'V-001')).toBe(true);
+  });
+  it('a sub-contracting-only vendor cannot be sent a purchase order; the type can change, but not away from open work', async () => {
+    const shakti = (await w.pool.query(`SELECT * FROM partner WHERE name='Shakti Dyeing and Processing'`)).rows[0];
+    expect(shakti).toMatchObject({ is_vendor: false, is_subcontractor: true, status: 'active' });
+    await rejects(w.as('buy', (c) => po.createPO(c, { siteId: w.siteId, partnerId: shakti.id, lines: [{ itemId: w.items.trim, qty: '10', rate: '4' }] } as never)), 'not an active purchase vendor');
+    const both = await w.as('buy', (c) => md.updateParty(c, { partnerId: shakti.id, expectedVersion: shakti.version, vendorType: 'both' }));
+    expect(both).toMatchObject({ is_vendor: true, is_subcontractor: true, sentBack: false });
+    const order = await w.as('buy', (c) => po.createPO(c, { siteId: w.siteId, partnerId: shakti.id, lines: [{ itemId: w.items.trim, qty: '10', rate: '4' }] } as never));
+    await rejects(w.as('buy', (c) => md.updateParty(c, { partnerId: shakti.id, expectedVersion: both.version, vendorType: 'subcontract' })), 'open purchase orders');
+    void order;
+    await rejects(w.as('buy', (c) => md.updateParty(c, { partnerId: shakti.id, expectedVersion: both.version, vendorType: 'customer' as never })), 'Vendor type');
+  });
+  it('the owner can add and edit vendors; the type is read from a CSV column', async () => {
+    const o = await w.as('own', (c) => md.createParty(c, { name: 'Owner Added Dyers', role: 'vendor', vendorType: 'subcontract', city: 'Erode' }));
+    expect(o).toMatchObject({ is_vendor: false, is_subcontractor: true, status: 'draft' });
+    await w.as('own', (c) => md.updateParty(c, { partnerId: o.id, expectedVersion: o.version, city: 'Erode', vendorType: 'both' }));
+    const r = await w.as('buy', (c) => md.importParties(c, 'name,type,city\nCsv Job Works,sub-contracting,Surat\nCsv Both Co,both,Surat\nCsv Bad Co,wholesale,Surat\n', true));
+    expect(r.errors.map((e) => e.row)).toEqual([4]); expect(r.errors[0].message).toContain('Vendor type');
+    const ok = await w.as('buy', (c) => md.importParties(c, 'name,type,city\nCsv Job Works,sub-contracting,Surat\nCsv Both Co,both,Surat\n'));
+    expect(ok.created).toBe(2);
+    expect((await w.pool.query(`SELECT is_vendor, is_subcontractor FROM partner WHERE name='Csv Job Works'`)).rows[0]).toEqual({ is_vendor: false, is_subcontractor: true });
   });
 });
 

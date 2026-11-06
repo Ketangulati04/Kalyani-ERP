@@ -208,6 +208,20 @@ async function insertAddress(ctx: Ctx, partnerId: string, kind: string, a: Addre
   return r.rows[0];
 }
 
+/** A vendor sells to us (purchase), does job work for us (sub-contracting), or both. */
+export type VendorType = 'purchase' | 'subcontract' | 'both';
+export const VENDOR_TYPES: Record<VendorType, string> = { purchase: 'Purchase vendor', subcontract: 'Sub-contracting vendor', both: 'Purchase and sub-contracting' };
+export const typeOf = (p: { is_vendor: boolean; is_subcontractor: boolean }): VendorType => (p.is_vendor && p.is_subcontractor ? 'both' : p.is_subcontractor ? 'subcontract' : 'purchase');
+const flagsOf = (t: VendorType) => ({ purchase: t === 'purchase' || t === 'both', subcontract: t === 'subcontract' || t === 'both' });
+/** Words in a CSV or a request: purchase, sub-contracting, job work, both… */
+export function readVendorType(v: string | undefined): VendorType | undefined {
+  const t = (v ?? '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+  if (!t) return undefined;
+  if (['purchase', 'purchasevendor', 'vendor', 'supplier'].includes(t)) return 'purchase';
+  if (['subcontract', 'subcontracting', 'subcontractor', 'subcontractingvendor', 'jobwork', 'jobworker'].includes(t)) return 'subcontract';
+  if (['both', 'purchaseandsubcontracting', 'purchase+subcontracting'].includes(t)) return 'both';
+  throw badRequest(`Vendor type: purchase, sub-contracting or both (got "${v}")`);
+}
 export type PartnerProfile = { name?: string; gstin?: string; pan?: string; state?: string; city?: string; phone?: string; email?: string; paymentDays?: number | null; notes?: string; bankAccount?: string };
 
 function checkProfile(p: PartnerProfile) {
@@ -220,7 +234,7 @@ function checkProfile(p: PartnerProfile) {
   if (p.paymentDays != null && !(Number.isInteger(p.paymentDays) && p.paymentDays >= 0 && p.paymentDays <= 365)) throw badRequest('Payment days: 0 to 365');
 }
 
-export async function createParty(ctx: Ctx, i: PartnerProfile & { name: string; role: 'vendor' | 'subcontractor'; code?: string; contact?: { name: string; phone?: string; email?: string; role?: string }; billing?: AddressInput; shipping?: AddressInput; shippingSameAsBilling?: boolean }) {
+export async function createParty(ctx: Ctx, i: PartnerProfile & { name: string; role: 'vendor' | 'subcontractor'; vendorType?: VendorType; code?: string; contact?: { name: string; phone?: string; email?: string; role?: string }; billing?: AddressInput; shipping?: AddressInput; shippingSameAsBilling?: boolean }) {
   await assertCan(ctx.db, ctx.actor.id, 'partner.create', ANY);
   if (!i.name?.trim()) throw badRequest('Name is required');
   checkProfile(i);
@@ -231,22 +245,24 @@ export async function createParty(ctx: Ctx, i: PartnerProfile & { name: string; 
   if (dup.rowCount) throw badRequest(`Possible duplicate — already on file as ${dup.rows[0].code}`);
   // Customers (distributors and retailers) live in the CRM app; the ERP keeps vendors and job-work subcontractors.
   if (!['vendor', 'subcontractor'].includes(i.role)) throw badRequest('Role: vendor or subcontractor. Customers are kept in the CRM app');
-  const vendor = i.role === 'vendor';
+  const vt = i.vendorType ?? (i.role === 'subcontractor' ? 'subcontract' : 'purchase');
+  if (!(vt in VENDOR_TYPES)) throw badRequest('Vendor type: purchase, subcontract or both');
+  const flags = flagsOf(vt);
   const code = i.code?.trim().toUpperCase() || (await nextCode(ctx.db, 'partner', 'V'));
   const r = await ctx.db.query(
     `INSERT INTO partner(code,name,is_vendor,is_customer,is_subcontractor,gstin,pan,state,city,phone,email,payment_days,notes,bank_account,created_by)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
-    [code, i.name.trim(), vendor, false, i.role === 'subcontractor', i.gstin?.toUpperCase() || null, i.pan?.toUpperCase() || null, i.state || null, i.city || null, i.phone || null, i.email || null, i.paymentDays ?? null, i.notes || null, i.bankAccount || null, ctx.actor.id]);
+    [code, i.name.trim(), flags.purchase, false, flags.subcontract, i.gstin?.toUpperCase() || null, i.pan?.toUpperCase() || null, i.state || null, i.city || null, i.phone || null, i.email || null, i.paymentDays ?? null, i.notes || null, i.bankAccount || null, ctx.actor.id]);
   const p = r.rows[0];
   if (i.contact?.name.trim()) await ctx.db.query(`INSERT INTO partner_contact(partner_id,name,role,phone,email,is_primary) VALUES ($1,$2,$3,$4,$5,true)`, [p.id, i.contact.name.trim(), i.contact.role || null, i.contact.phone || null, i.contact.email || null]);
   if (i.billing) await insertAddress(ctx, p.id, 'billing', i.billing);
   if (ship) await insertAddress(ctx, p.id, 'shipping', ship);
-  await audit(ctx, { action: 'partner.create', entityType: 'partner', entityId: p.id, after: { code: p.code, name: p.name, role: i.role } });
+  await audit(ctx, { action: 'partner.create', entityType: 'partner', entityId: p.id, after: { code: p.code, name: p.name, type: vt } });
   return p;
 }
 
 /** Change the profile. Changing bank or GSTIN on an approved party sends it back for verification. */
-export async function updateParty(ctx: Ctx, i: PartnerProfile & { partnerId: string; expectedVersion: number }) {
+export async function updateParty(ctx: Ctx, i: PartnerProfile & { partnerId: string; expectedVersion: number; vendorType?: VendorType }) {
   await assertCan(ctx.db, ctx.actor.id, 'partner.edit', ANY);
   const p = (await ctx.db.query('SELECT * FROM partner WHERE id=$1 FOR UPDATE', [i.partnerId])).rows[0];
   if (!p) throw notFound('Party');
@@ -257,13 +273,19 @@ export async function updateParty(ctx: Ctx, i: PartnerProfile & { partnerId: str
   const bank = i.bankAccount === undefined || i.bankAccount === '' ? p.bank_account : i.bankAccount;
   if (gstin && pan && gstin.slice(2, 12) !== pan) throw badRequest('PAN does not match the GSTIN');
   if (gstin && gstin !== p.gstin && (await ctx.db.query('SELECT 1 FROM partner WHERE gstin=$1 AND id<>$2', [gstin, p.id])).rowCount) throw badRequest('Another party already has this GSTIN');
+  if (i.vendorType && !(i.vendorType in VENDOR_TYPES)) throw badRequest('Vendor type: purchase, subcontract or both');
+  const flags = i.vendorType ? flagsOf(i.vendorType) : { purchase: p.is_vendor as boolean, subcontract: p.is_subcontractor as boolean };
+  if (p.is_vendor && !flags.purchase && (await ctx.db.query(`SELECT 1 FROM purchase_order WHERE partner_id=$1 AND status IN ('draft','approval_pending','approved','released','acknowledged','partial_receipt')`, [p.id])).rowCount)
+    throw invalidState('This vendor has open purchase orders, so it must stay a purchase vendor until they are finished');
+  if (p.is_subcontractor && !flags.subcontract && (await ctx.db.query(`SELECT 1 FROM work_order WHERE processor_id=$1 AND status IN ('draft','issued')`, [p.id])).rowCount)
+    throw invalidState('This vendor has open job work, so it must stay a sub-contracting vendor until it is finished');
   const sensitive = gstin !== p.gstin || bank !== p.bank_account;
   const reverify = sensitive && ['active', 'suspended'].includes(p.status);
   const r = await ctx.db.query(
     `UPDATE partner SET name=$2, gstin=$3, pan=$4, state=$5, city=$6, phone=$7, email=$8, payment_days=$9, notes=$10, bank_account=$11,
-            bank_verified_by = CASE WHEN $12 THEN NULL ELSE bank_verified_by END, status = CASE WHEN $12 THEN 'verification' ELSE status END, version=version+1
+            bank_verified_by = CASE WHEN $12 THEN NULL ELSE bank_verified_by END, status = CASE WHEN $12 THEN 'verification' ELSE status END, is_vendor=$13, is_subcontractor=$14, version=version+1
       WHERE id=$1 RETURNING *`,
-    [i.partnerId, i.name?.trim() || p.name, gstin, pan, i.state ?? p.state, i.city ?? p.city, i.phone ?? p.phone, i.email ?? p.email, i.paymentDays === undefined ? p.payment_days : i.paymentDays, i.notes ?? p.notes, bank, reverify]);
+    [i.partnerId, i.name?.trim() || p.name, gstin, pan, i.state ?? p.state, i.city ?? p.city, i.phone ?? p.phone, i.email ?? p.email, i.paymentDays === undefined ? p.payment_days : i.paymentDays, i.notes ?? p.notes, bank, reverify, flags.purchase, flags.subcontract]);
   const mask = (x: Record<string, unknown>) => ({ ...x, bank_account: x.bank_account ? '••••' + String(x.bank_account).slice(-4) : null });
   await audit(ctx, { action: 'partner.update', entityType: 'partner', entityId: p.id, before: mask(p), after: mask(r.rows[0]), reason: reverify ? 'Bank/GSTIN changed — sent back for verification' : null });
   return { ...r.rows[0], sentBack: reverify };
@@ -344,18 +366,21 @@ export async function reactivateParty(ctx: Ctx, i: { partnerId: string; expected
   return r.rows[0];
 }
 
-export async function listParties(db: Db, userId: string, f: { role: 'vendor'; q?: string; status?: string }) {
+export async function listParties(db: Db, userId: string, f: { role: 'vendor'; type?: 'purchase' | 'subcontract'; q?: string; status?: string }) {
   if (!(await can(db, userId, 'partner.view', ANY))) return null;
   const q = f.q?.trim() ? `%${f.q.trim().toLowerCase()}%` : null;
   return (await db.query(
-    `SELECT p.id, p.code, p.name, p.status, p.version, p.gstin, p.city, p.state, p.phone, p.email, p.payment_days, p.is_vendor,
+    `SELECT p.id, p.code, p.name, p.status, p.version, p.gstin, p.city, p.state, p.phone, p.email, p.payment_days, p.is_vendor, p.is_subcontractor,
+            CASE WHEN p.is_vendor AND p.is_subcontractor THEN 'both' WHEN p.is_subcontractor THEN 'subcontract' ELSE 'purchase' END AS vendor_type,
+            (SELECT count(*) FROM work_order w WHERE w.processor_id=p.id)::int AS job_orders,
             (SELECT name FROM partner_contact c WHERE c.partner_id=p.id ORDER BY is_primary DESC, created_at LIMIT 1) AS contact,
             (SELECT count(*) FROM purchase_order o WHERE o.partner_id=p.id)::int AS pos,
             COALESCE((SELECT sum(total) FROM purchase_order o WHERE o.partner_id=p.id AND o.status NOT IN ('draft','cancelled')),0)::text AS po_value
        FROM partner p
-      WHERE p.is_vendor
+      WHERE (p.is_vendor OR p.is_subcontractor)
+        AND ($3::text IS NULL OR ($3 = 'purchase' AND p.is_vendor) OR ($3 = 'subcontract' AND p.is_subcontractor))
         AND ($1::text IS NULL OR lower(p.name) LIKE $1 OR lower(p.code) LIKE $1 OR lower(COALESCE(p.gstin,'')) LIKE $1 OR lower(COALESCE(p.city,'')) LIKE $1)
-        AND ($2::text IS NULL OR p.status=$2) ORDER BY p.name`, [q, f.status || null])).rows;
+        AND ($2::text IS NULL OR p.status=$2) ORDER BY p.name`, [q, f.status || null, f.type ?? null])).rows;
 }
 
 export async function getParty(db: Db, userId: string, id: string) {
@@ -391,7 +416,7 @@ export function parseCsv(text: string): { head: string[]; rows: string[][] } {
 }
 export const MATERIAL_CSV = 'type,name,description,hsn,gst,reorder_level,unit';
 /** Bulk files may also carry a leading "code" column: a row with a code that already exists changes that item instead of adding one. */
-export const PARTY_CSV = 'name,gstin,pan,city,state,phone,email,payment_days,contact_name,contact_phone';
+export const PARTY_CSV = 'name,type,gstin,pan,city,state,phone,email,payment_days,contact_name,contact_phone';
 
 export type ImportResult = { created: number; updated?: number; errors: { row: number; message: string }[]; dryRun: boolean };
 
@@ -444,17 +469,18 @@ export async function importParties(ctx: Ctx, csv: string, dryRun = false, scope
     try {
       const role = (g('role') || scope || '').toLowerCase();
       if (role !== 'vendor') throw badRequest(`This list takes vendors only (got "${role}"). Customers are kept in the CRM app`);
+      const vendorType = readVendorType(g('type'));
       const profile = { gstin: g('gstin'), pan: g('pan'), city: g('city'), state: g('state'), phone: g('phone'), email: g('email'), paymentDays: g('payment_days') ? Number(g('payment_days')) : undefined };
       await ctx.db.query('SAVEPOINT imp');
       const code = g('code').toUpperCase();
-      const have = code ? (await ctx.db.query('SELECT id, version, is_vendor, is_customer FROM partner WHERE code=$1', [code])).rows[0] : null;
+      const have = code ? (await ctx.db.query('SELECT id, version, is_vendor, is_subcontractor, is_customer FROM partner WHERE code=$1', [code])).rows[0] : null;
       if (have) {
         if (seen.has(code)) throw badRequest('Listed twice in this file'); seen.add(code);
-        if (!have.is_vendor) throw badRequest(`${code} is not in this list`);
-        await updateParty(ctx, { partnerId: have.id, expectedVersion: have.version, name: g('name') || undefined, ...profile });
+        if (!have.is_vendor && !have.is_subcontractor) throw badRequest(`${code} is not in this list`);
+        await updateParty(ctx, { partnerId: have.id, expectedVersion: have.version, name: g('name') || undefined, ...profile, vendorType });
         updated++;
       } else {
-        await createParty(ctx, { name: g('name'), role: 'vendor', code: code || undefined, ...profile, contact: g('contact_name') ? { name: g('contact_name'), phone: g('contact_phone') } : undefined });
+        await createParty(ctx, { name: g('name'), role: 'vendor', vendorType, code: code || undefined, ...profile, contact: g('contact_name') ? { name: g('contact_name'), phone: g('contact_phone') } : undefined });
         created++;
       }
       await ctx.db.query(dryRun ? 'ROLLBACK TO SAVEPOINT imp' : 'RELEASE SAVEPOINT imp');

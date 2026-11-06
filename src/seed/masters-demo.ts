@@ -50,8 +50,8 @@ export async function seedMastersDemo(w: World) {
   const wbox = await mat('CARTON', 'Retail box 3-pack', { hsnCode: '4819', gstRate: '12', reorderLevel: '300', attributes: { size: '22x16x6 cm' } });
 
   // Vendors: created by the buyer, bank verified by finance, approved by commercial
-  const vend = async (name: string, gstin: string, o: md.PartnerProfile & { contact: { name: string; phone: string; role: string }; line: string; pin: string }, ready = true) => {
-    const p = await w.as('buy', (c) => md.createParty(c, { name, role: 'vendor', gstin, pan: gstin.slice(2, 12), city: o.city, state: o.state, phone: o.phone, email: o.email, paymentDays: o.paymentDays, bankAccount: ready ? String(500100000000 + gstin.charCodeAt(5) * 7919 + gstin.charCodeAt(9) * 104729) : undefined, contact: o.contact }));
+  const vend = async (name: string, gstin: string, o: md.PartnerProfile & { contact: { name: string; phone: string; role: string }; line: string; pin: string; type?: md.VendorType }, ready = true) => {
+    const p = await w.as('buy', (c) => md.createParty(c, { name, role: 'vendor', vendorType: o.type ?? 'purchase', gstin, pan: gstin.slice(2, 12), city: o.city, state: o.state, phone: o.phone, email: o.email, paymentDays: o.paymentDays, bankAccount: ready ? String(500100000000 + gstin.charCodeAt(5) * 7919 + gstin.charCodeAt(9) * 104729) : undefined, contact: o.contact }));
     await w.as('buy', (c) => md.addAddress(c, { partnerId: p.id, kind: 'works', line1: o.line, city: o.city, state: o.state, pincode: o.pin }));
     await w.as('buy', (c) => masters.submitPartner(c, { partnerId: p.id, expectedVersion: 1 }));
     if (ready) {
@@ -62,12 +62,13 @@ export async function seedMastersDemo(w: World) {
   };
   // Sunrise Textiles (V-001) already exists; fill in its profile.
   const v1 = w.vendorId; const v1v = (await w.pool.query('SELECT version FROM partner WHERE id=$1', [v1])).rows[0].version;
-  await w.as('buy', (c) => md.updateParty(c, { partnerId: v1, expectedVersion: v1v, pan: 'ABCDE1234F', city: 'Bengaluru', state: 'Karnataka', phone: '9845011122', email: 'sales@sunrisetextiles.example', paymentDays: 45 }));
+  await w.as('buy', (c) => md.updateParty(c, { partnerId: v1, expectedVersion: v1v, pan: 'ABCDE1234F', city: 'Bengaluru', state: 'Karnataka', phone: '9845011122', email: 'sales@sunrisetextiles.example', paymentDays: 45, vendorType: 'both' })); // sells fabric and also dyes on job work
   await w.as('buy', (c) => md.addContact(c, { partnerId: v1, name: 'S. Gowda', role: 'Sales head', phone: '9845011122', email: 'gowda@sunrisetextiles.example', primary: true }));
   await w.as('buy', (c) => md.addAddress(c, { partnerId: v1, kind: 'works', line1: '14, Peenya Industrial Area', city: 'Bengaluru', state: 'Karnataka', pincode: '560058' }));
   const v2 = await vend('Anand Elastics', '24AAACA4321B1Z7', { city: 'Surat', state: 'Gujarat', phone: '9824055501', email: 'orders@anandelastics.example', paymentDays: 30, contact: { name: 'Mahesh Anand', phone: '9824055501', role: 'Owner' }, line: 'Plot 22, Sachin GIDC', pin: '394230' });
   const v3 = await vend('Galaxy Foam and Cups', '27AAACG9876C1Z3', { city: 'Mumbai', state: 'Maharashtra', phone: '9820099912', email: 'sales@galaxyfoam.example', paymentDays: 60, contact: { name: 'Pooja Shah', phone: '9820099912', role: 'Accounts' }, line: 'Unit 5, Andheri MIDC', pin: '400093' });
   await vend('Shree Packaging', '24AAACS7788D1Z1', { city: 'Ahmedabad', state: 'Gujarat', phone: '9879012300', email: 'info@shreepack.example', paymentDays: 15, contact: { name: 'Kiran Patel', phone: '9879012300', role: 'Sales' }, line: 'Naroda GIDC, Phase 2', pin: '382330' }, false); // awaiting bank verification
+  await vend('Shakti Dyeing and Processing', '33AAACS4455K1Z2', { city: 'Tiruppur', state: 'Tamil Nadu', phone: '9842233445', email: 'jobs@shaktidyeing.example', paymentDays: 30, contact: { name: 'R. Senthil', phone: '9842233445', role: 'Production' }, line: '12, Dyeing Unit Road, Veerapandi', pin: '641605', type: 'subcontract' });
   const rate = async (vendor: string, itemId: string, r: string) => {
     const x = await w.as('buy', (c) => masters.proposeRate(c, { partnerId: vendor, itemId, rate: r, effectiveFrom: '2026-04-01' }));
     await w.as('com', (c) => masters.approveRate(c, { rateId: x.id }));

@@ -9,7 +9,7 @@ import { bulkBar } from './views-bulk.js';
 const ANY = { anySite: true } as const;
 const st = {
   matQ: '', matType: '', matStatus: '', mat: '', newType: '', draft: {} as Record<string, string>, typ: '', unitForm: false,
-  q: { vendor: '' } as Record<string, string>, stat: { vendor: '' } as Record<string, string>, sel: { vendor: '' } as Record<string, string>,
+  q: { vendor: '' } as Record<string, string>, vtype: '' as '' | 'purchase' | 'subcontract', stat: { vendor: '' } as Record<string, string>, sel: { vendor: '' } as Record<string, string>,
   importRes: null as null | { created: number; errors: { row: number; message: string }[]; dryRun: boolean; what: string },
 };
 const open = new Set<string>();
@@ -17,6 +17,8 @@ const toggle = (k: string) => (open.has(k) ? open.delete(k) : open.add(k));
 const verOf = (table: string, id: string) => read(async (db) => (await db.query(`SELECT version FROM ${table} WHERE id=$1`, [id])).rows[0].version as number);
 const inr = (n: number) => '₹' + n.toLocaleString('en-IN', { maximumFractionDigits: 0 });
 const STATE_TONE: Record<string, string> = { draft: 'neutral', verification: 'warn', active: 'ok', suspended: 'bad', inactive: 'neutral', submitted: 'warn' };
+/** Purchase / Sub-contracting / Both */
+const vChip = (t: string) => html`<span class="chip ${t === 'subcontract' ? 'warn' : t === 'both' ? 'info' : 'neutral'}">${t === 'subcontract' ? 'Sub-contracting' : t === 'both' ? 'Both' : 'Purchase'}</span>`;
 const sChip = (s: string, label?: string) => html`<span class="chip ${STATE_TONE[s] ?? 'neutral'}">${label ?? (s === 'verification' ? 'waiting for checks' : s === 'submitted' ? 'waiting for approval' : s)}</span>`;
 const KIND_LABEL: Record<string, string> = { FABRIC: 'Fabric', TRIM: 'Trims', CUP: 'Cups', PACKING: 'Packing', PROCESS: 'Process', WIP: 'Work in progress', FG: 'Finished goods' };
 const INDIAN_STATES = md.INDIAN_STATES;
@@ -122,7 +124,7 @@ export async function partiesView(kind: 'vendor'): Promise<Raw> {
   const V = true; const W = 'Vendors'; const noun = kind;
   const d = await read(async (db) => {
     const all = await md.listParties(db, uid(), { role });
-    const list = all && await md.listParties(db, uid(), { role, q: st.q[kind], status: st.stat[kind] });
+    const list = all && await md.listParties(db, uid(), { role, type: st.vtype || undefined, q: st.q[kind], status: st.stat[kind] });
     const sel = st.sel[kind] ? await md.getParty(db, uid(), st.sel[kind]).catch(() => null) : null;
     const c = (p: string) => can(db, uid(), p, ANY);
     return { all, list, sel, items: (await db.query(`SELECT id, code, name FROM item WHERE status='active' ORDER BY code`)).rows,
@@ -139,13 +141,14 @@ export async function partiesView(kind: 'vendor'): Promise<Raw> {
   const rateMine = (r: { proposed_by: string }) => r.proposed_by === uid();
   const step = (label: string, on: boolean, done: boolean) => html`<li class="${done ? 'done' : on ? 'now' : ''}">${label}</li>`;
   const phase = !p ? 0 : p.status === 'draft' ? 1 : p.status === 'verification' ? 2 : 3;
-  return html`${head(W, 'Who you buy from: details, contacts, prices and how they have performed. Distributors and retailers are kept in the CRM app.', d.create ? html`<button class="primary" data-act="p-new">New ${noun}</button>` : undefined)}
+  return html`${head(W, 'Purchase vendors sell you materials; sub-contracting vendors do job work such as dyeing and finishing. Some do both. Details, contacts, prices and how they have performed. Distributors and retailers are kept in the CRM app.', d.create ? html`<button class="primary" data-act="p-new">New ${noun}</button>` : undefined)}
   ${bulkBar('vendors', d.create)}
   <section class="card crm-sum"><div class="crm-k"><span>${W}</span><b>${d.all.length}</b></div><div class="crm-k"><span>Approved</span><b>${d.all.filter((x) => x.status === 'active').length}</b></div><div class="crm-k"><span>Waiting for checks</span><b class="${waiting.length ? 'warn-t' : ''}">${waiting.length}</b></div>
+    <div class="crm-k"><span>Purchase</span><b>${d.all.filter((x) => x.vendor_type !== 'subcontract').length}</b></div><div class="crm-k"><span>Sub-contracting</span><b>${d.all.filter((x) => x.vendor_type !== 'purchase').length}</b></div>
     <div class="crm-k"><span>Suspended</span><b class="${d.all.some((x) => x.status === 'suspended') ? 'bad-t' : ''}">${d.all.filter((x) => x.status === 'suspended').length}</b></div><div class="crm-k"><span>${V ? 'Bought so far' : 'Ordered so far'}</span><b>${inr(total)}</b></div></section>
   ${top.length ? html`<section class="card"><h2>${V ? 'Biggest vendors by value' : 'Biggest clients by value'}</h2><div class="tbars">${top.map((x) => html`<button class="tbar" data-act="p-pick" data-id="${x.id}"><span>${x.name}</span><i style="width:${Math.max(4, (Number(x.po_value) / topMax) * 100)}%"></i><b>${inr(Number(x.po_value))}</b></button>`)}</div></section>` : ''}
   ${false ? importBox('parties', 'role,name,gstin,city,payment_days,contact_name\nvendor,Om Trims,24AAACO1111F1Z4,Surat,30,Raju', 'role (vendor/customer/both), name, gstin, pan, city, state, phone, email, payment_days, contact_name, contact_phone') : ''}
-  ${open.has('newparty') && d.create ? html`<form class="card form" data-form="newparty"><h2>New ${noun}</h2><div class="grid2"><label>Name<input id="np-name" required /></label><label>GSTIN<input id="np-gstin" placeholder="29ABCDE1234F1Z5" /></label><label>PAN<input id="np-pan" placeholder="ABCDE1234F" /></label>
+  ${open.has('newparty') && d.create ? html`<form class="card form" data-form="newparty"><h2>New ${noun}</h2><div class="grid2"><label>Name<input id="np-name" required /></label><label>Vendor type<select id="np-type">${opts(Object.entries(md.VENDOR_TYPES).map(([k, t]) => ({ id: k, label: t })), 'purchase')}</select></label><label>GSTIN<input id="np-gstin" placeholder="29ABCDE1234F1Z5" /></label><label>PAN<input id="np-pan" placeholder="ABCDE1234F" /></label>
     <label>City<input id="np-city" /></label><label>State<select id="np-state">${opts(INDIAN_STATES.map((x) => ({ id: x, label: x })), '', 'Choose…')}</select></label><label>Phone<input id="np-phone" inputmode="tel" /></label><label>Email<input id="np-email" type="email" /></label>
     <label>Payment days<input id="np-days" inputmode="numeric" placeholder="${V ? 'what they give us' : 'what we give them'}" /></label><label>Main contact<input id="np-cname" /></label><label>Contact phone<input id="np-cphone" inputmode="tel" /></label>
     ${V ? html`<label>Bank account <small>(checked by finance)</small><input id="np-bank" inputmode="numeric" /></label>` : ''}</div>
@@ -153,15 +156,15 @@ export async function partiesView(kind: 'vendor'): Promise<Raw> {
     <h3>Shipping address</h3><label class="chk"><input type="checkbox" id="ns-same" checked /> Same as billing</label><div id="ns-box" hidden>${addrFields('ns-')}</div>
     <div class="row"><button class="primary" type="submit">Save as draft</button><button type="button" data-act="p-new">Cancel</button></div></form>` : ''}
   <section class="split"><div class="card"><h2>${W}</h2>
-    <div class="row"><input id="p-q" type="search" placeholder="Search name, code, GSTIN or city" value="${st.q[kind]}" style="flex:1;min-width:140px" /><select id="p-sf" aria-label="Status">${opts([{ id: 'active', label: 'Approved' }, { id: 'draft', label: 'Draft' }, { id: 'verification', label: 'Waiting for checks' }, { id: 'suspended', label: 'Suspended' }], st.stat[kind], 'Any status')}</select></div>
-    ${d.list && d.list.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Code</th><th>Name</th><th>City</th><th class="r">${V ? 'Orders' : 'Orders'}</th><th>Status</th></tr></thead><tbody>${d.list.map((x) => html`<tr class="pick ${x.id === st.sel[kind] ? 'on' : ''}" data-act="p-pick" data-id="${x.id}" tabindex="0"><td>${x.code}</td><td>${x.name}${x.contact ? html`<br><small>${x.contact}</small>` : ''}</td><td>${x.city ?? ''}</td><td class="r">${x.pos}</td><td>${sChip(x.status)}</td></tr>`)}</tbody></table></div>` : html`<p class="empty">Nothing matches.</p>`}</div>
+    <div class="row"><input id="p-q" type="search" placeholder="Search name, code, GSTIN or city" value="${st.q[kind]}" style="flex:1;min-width:140px" /><select id="p-tf" aria-label="Vendor type">${opts([{ id: 'purchase', label: 'Purchase vendors' }, { id: 'subcontract', label: 'Sub-contracting vendors' }], st.vtype, 'All types')}</select><select id="p-sf" aria-label="Status">${opts([{ id: 'active', label: 'Approved' }, { id: 'draft', label: 'Draft' }, { id: 'verification', label: 'Waiting for checks' }, { id: 'suspended', label: 'Suspended' }], st.stat[kind], 'Any status')}</select></div>
+    ${d.list && d.list.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Code</th><th>Name</th><th>Type</th><th>City</th><th class="r">POs</th><th class="r">Job work</th><th>Status</th></tr></thead><tbody>${d.list.map((x) => html`<tr class="pick ${x.id === st.sel[kind] ? 'on' : ''}" data-act="p-pick" data-id="${x.id}" tabindex="0"><td>${x.code}</td><td>${x.name}${x.contact ? html`<br><small>${x.contact}</small>` : ''}</td><td>${vChip(x.vendor_type)}</td><td>${x.city ?? ''}</td><td class="r">${x.pos}</td><td class="r">${x.job_orders}</td><td>${sChip(x.status)}</td></tr>`)}</tbody></table></div>` : html`<p class="empty">Nothing matches.</p>`}</div>
   <div class="card">${s && p ? html`<h2>${p.name} ${sChip(p.status)}</h2><p class="sub">${p.code}${p.city ? ' · ' + p.city : ''}${p.state ? ', ' + p.state : ''} · added by ${s.creator}</p>
     <ol class="wf">${step('Details added', phase === 1, phase > 1)}${step('Checked' + (V ? ' (bank by finance)' : ''), phase === 2, phase > 2)}${step('Approved', phase === 3 && p.status === 'active', p.status === 'active')}</ol>
-    ${open.has('editparty') && d.edit ? html`<form class="form" data-form="editparty"><div class="grid2"><label>Name<input id="ep-name" value="${p.name}" /></label><label>GSTIN<input id="ep-gstin" value="${p.gstin ?? ''}" /></label><label>PAN<input id="ep-pan" value="${p.pan ?? ''}" /></label><label>City<input id="ep-city" value="${p.city ?? ''}" /></label>
+    ${open.has('editparty') && d.edit ? html`<form class="form" data-form="editparty"><div class="grid2"><label>Name<input id="ep-name" value="${p.name}" /></label><label>Vendor type<select id="ep-type">${opts(Object.entries(md.VENDOR_TYPES).map(([k, t]) => ({ id: k, label: t })), md.typeOf(p))}</select></label><label>GSTIN<input id="ep-gstin" value="${p.gstin ?? ''}" /></label><label>PAN<input id="ep-pan" value="${p.pan ?? ''}" /></label><label>City<input id="ep-city" value="${p.city ?? ''}" /></label>
       <label>State<select id="ep-state">${opts(INDIAN_STATES.map((x) => ({ id: x, label: x })), p.state ?? '', 'Choose…')}</select></label><label>Phone<input id="ep-phone" value="${p.phone ?? ''}" /></label><label>Email<input id="ep-email" value="${p.email ?? ''}" /></label><label>Payment days<input id="ep-days" value="${p.payment_days ?? ''}" /></label>
       ${V || p.bank_account ? html`<label>Bank account <small>(blank = keep ${p.bank_account ?? 'none'})</small><input id="ep-bank" inputmode="numeric" /></label>` : ''}</div><label>Notes<input id="ep-notes" value="${p.notes ?? ''}" /></label>
       ${['active', 'suspended'].includes(p.status) ? html`<p class="sub">Changing the GSTIN or bank account sends this ${noun} back for checking until it is approved again.</p>` : ''}<div class="row"><button class="primary" type="submit">Save</button><button type="button" data-act="p-edit">Cancel</button></div></form>` : html`
-    <div class="kvs"><div class="kv"><span>GSTIN</span><b>${p.gstin ?? '–'}</b></div><div class="kv"><span>PAN</span><b>${p.pan ?? '–'}</b></div><div class="kv"><span>Phone</span><b>${p.phone ?? '–'}</b></div><div class="kv"><span>Email</span><b>${p.email ?? '–'}</b></div>
+    <div class="kvs"><div class="kv"><span>Vendor type</span><b>${md.VENDOR_TYPES[md.typeOf(p)]}</b></div><div class="kv"><span>GSTIN</span><b>${p.gstin ?? '–'}</b></div><div class="kv"><span>PAN</span><b>${p.pan ?? '–'}</b></div><div class="kv"><span>Phone</span><b>${p.phone ?? '–'}</b></div><div class="kv"><span>Email</span><b>${p.email ?? '–'}</b></div>
       <div class="kv"><span>Payment days</span><b>${p.payment_days ?? '–'}</b></div>${V ? html`<div class="kv"><span>Bank account</span><b>${p.bank_account ?? '–'} ${p.bank_account ? (p.bank_verified_by ? chip('accepted', 'verified') : chip('held', 'not verified')) : ''}</b></div>` : ''}</div>${p.notes ? html`<p>${p.notes}</p>` : ''}`}
     <div class="row">${d.edit && !open.has('editparty') ? html`<button data-act="p-edit">Edit</button>` : ''}${p.status === 'draft' && d.submit ? html`<button class="primary" data-act="p-submit">Send for checking</button>` : ''}
       ${p.status === 'verification' && p.bank_account && !p.bank_verified_by && d.bankOk && !mine ? html`<button class="primary" data-act="p-bank">Verify bank account</button>` : ''}
@@ -248,12 +251,12 @@ export async function onSubmit(form: string, f?: HTMLElement, ev?: SubmitEvent):
     case 'newunit': { const r = await act('Unit added', (c) => admin.createUnit(c, { code: val('un-code').toUpperCase(), name: val('un-name'), precision: Number(val('un-prec')) })); if (r) await R.render(); return true; }
     case 'newparty': {
       const role = roleNow();
-      const r = await act('Vendor saved as a draft', (c) => md.createParty(c, { ...PARTY_FIELDS('np-'), name: val('np-name'), role, paymentDays: val('np-days') ? Number(val('np-days')) : undefined, bankAccount: val('np-bank') || undefined, contact: val('np-cname') ? { name: val('np-cname'), phone: val('np-cphone') || undefined } : undefined, ...(val('nb-line') ? { billing: readAddr('nb-'), shippingSameAsBilling: (document.getElementById('ns-same') as HTMLInputElement).checked, shipping: (document.getElementById('ns-same') as HTMLInputElement).checked ? undefined : (val('ns-line') ? readAddr('ns-') : undefined) } : {}) }));
+      const r = await act('Vendor saved as a draft', (c) => md.createParty(c, { ...PARTY_FIELDS('np-'), name: val('np-name'), role, vendorType: (val('np-type') || 'purchase') as md.VendorType, paymentDays: val('np-days') ? Number(val('np-days')) : undefined, bankAccount: val('np-bank') || undefined, contact: val('np-cname') ? { name: val('np-cname'), phone: val('np-cphone') || undefined } : undefined, ...(val('nb-line') ? { billing: readAddr('nb-'), shippingSameAsBilling: (document.getElementById('ns-same') as HTMLInputElement).checked, shipping: (document.getElementById('ns-same') as HTMLInputElement).checked ? undefined : (val('ns-line') ? readAddr('ns-') : undefined) } : {}) }));
       if (r) { open.delete('newparty'); st.sel[role] = r.id; await R.render(); } return true;
     }
     case 'editparty': {
       const v = await verOf('partner', sel());
-      const r = await act('Saved', (c) => md.updateParty(c, { partnerId: sel(), expectedVersion: v, ...PARTY_FIELDS('ep-'), paymentDays: val('ep-days') ? Number(val('ep-days')) : null, notes: val('ep-notes'), bankAccount: val('ep-bank') }));
+      const r = await act('Saved', (c) => md.updateParty(c, { partnerId: sel(), expectedVersion: v, ...PARTY_FIELDS('ep-'), paymentDays: val('ep-days') ? Number(val('ep-days')) : null, notes: val('ep-notes'), bankAccount: val('ep-bank'), vendorType: (val('ep-type') || undefined) as md.VendorType | undefined }));
       if (r) { open.delete('editparty'); if ((r as { sentBack?: boolean }).sentBack) toast('Sent back for checking because the GSTIN or bank account changed'); await R.render(); } return true;
     }
     case 'p-suspend': { const v = await verOf('partner', sel()); const r = await act('Suspended. No new orders can be raised', (c) => md.suspendParty(c, { partnerId: sel(), expectedVersion: v, reason: val('p-reason') })); if (r) { open.delete('suspend'); await R.render(); } return true; }
@@ -278,6 +281,7 @@ export async function onChange(t: HTMLInputElement): Promise<boolean> {
   if (t.id === 'mat-type') { capture('form[data-form=newmat]'); st.newType = t.value; await R.render(); return true; }
   if (t.id === 'mat-sf') { st.matStatus = t.value; await R.render(); return true; }
   if (t.id === 'p-sf') { st.stat[roleNow()] = t.value; await R.render(); return true; }
+  if (t.id === 'p-tf') { st.vtype = t.value as typeof st.vtype; await R.render(); return true; }
   return false;
 }
 export async function onInput(t: HTMLInputElement): Promise<boolean> {

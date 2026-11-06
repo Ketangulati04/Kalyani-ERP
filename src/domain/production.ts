@@ -55,7 +55,7 @@ export async function createFinishOrder(ctx: Ctx, i: { lotId: string; qty: strin
   if (out.kind !== 'FABRIC' || out.status !== 'active') throw badRequest('The finished fabric must be an approved fabric');
   if (out.id === lot.item_id) throw badRequest('The finished fabric must be a different item from the grey fabric');
   if (out.stock_unit !== lot.stock_unit) throw badRequest(`Grey fabric is counted in ${lot.stock_unit} but the finished fabric in ${out.stock_unit}`);
-  if (i.processorId && !(await ctx.db.query(`SELECT 1 FROM partner WHERE id=$1 AND is_vendor AND status='active'`, [i.processorId])).rowCount) throw badRequest('Pick an approved vendor for the job work, or leave it empty for your own unit');
+  if (i.processorId && !(await ctx.db.query(`SELECT 1 FROM partner WHERE id=$1 AND is_subcontractor AND status='active'`, [i.processorId])).rowCount) throw badRequest('Pick an approved sub-contracting vendor for the job work, or leave it empty for your own unit');
   const a = await availability(ctx.db, lot.id);
   const others = (await ctx.db.query(`SELECT COALESCE(sum(l.planned_qty),0)::text AS q FROM work_order_line l JOIN work_order w ON w.id=l.wo_id WHERE l.lot_id=$1 AND l.role='input' AND w.status='draft'`, [lot.id])).rows[0].q;
   if (qGt(i.qty, qSub(a.available, others))) throw conflict('INSUFFICIENT_AVAILABLE', `Only ${qSub(a.available, others)} ${lot.stock_unit} of this roll is free (not reserved or promised to another finishing order)`, { available: qSub(a.available, others) });
