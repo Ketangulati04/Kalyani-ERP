@@ -28,6 +28,7 @@ import bomStagesSql from '../../src/db/migrations/029_bom_stages.sql';
 import packBarcodesSql from '../../src/db/migrations/030_pack_barcodes.sql';
 import costingSql from '../../src/db/migrations/031_costing.sql';
 import materialMasterSql from '../../src/db/migrations/032_material_master.sql';
+import lifecycleSql from '../../src/db/migrations/033_article_lifecycle.sql';
 import aiSql from '../../src/db/migrations/008_ai_models.sql';
 import prefsSql from '../../src/db/migrations/003_preferences.sql';
 export async function migrate(pool: { query(t: string): Promise<unknown> }): Promise<string[]> {
@@ -63,5 +64,6 @@ export async function migrate(pool: { query(t: string): Promise<unknown> }): Pro
   await pool.query(packBarcodesSql as string);
   await pool.query(costingSql as string);
   await pool.query(materialMasterSql as string);
-  return ['001_init.sql', '002_admin_hr.sql', '003_preferences.sql', '004_owner_escalation.sql', '005_custom_reports.sql', '006_crm_sales.sql', '007_masters.sql', '008_ai_models.sql', '009_addresses.sql', '010_barcodes.sql', '011_bom.sql', '012_party_types.sql', '013_planning.sql', '014_production.sql', '015_catalog.sql', '016_article_edit.sql', '017_combos.sql', '018_vendor_types.sql', '019_type_units.sql', '020_item_units.sql', '021_owner_materials.sql', '022_material_colours.sql', '023_vendor_rates.sql', '024_vendor_portal.sql', '025_master_approval.sql', '026_warehouses.sql', '027_vendor_profile.sql', '028_sampling.sql', '029_bom_stages.sql', '030_pack_barcodes.sql', '031_costing.sql', '032_material_master.sql'];
+  await pool.query(lifecycleSql as string);
+  return ['001_init.sql', '002_admin_hr.sql', '003_preferences.sql', '004_owner_escalation.sql', '005_custom_reports.sql', '006_crm_sales.sql', '007_masters.sql', '008_ai_models.sql', '009_addresses.sql', '010_barcodes.sql', '011_bom.sql', '012_party_types.sql', '013_planning.sql', '014_production.sql', '015_catalog.sql', '016_article_edit.sql', '017_combos.sql', '018_vendor_types.sql', '019_type_units.sql', '020_item_units.sql', '021_owner_materials.sql', '022_material_colours.sql', '023_vendor_rates.sql', '024_vendor_portal.sql', '025_master_approval.sql', '026_warehouses.sql', '027_vendor_profile.sql', '028_sampling.sql', '029_bom_stages.sql', '030_pack_barcodes.sql', '031_costing.sql', '032_material_master.sql', '033_article_lifecycle.sql'];
 }

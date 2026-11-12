@@ -22,8 +22,7 @@ export const SIZES = ['28/XS', '30/S', '32/M', '34/L', '36/XL', '38/2XL', '40/3X
 /** Article status, as in the CRM app. */
 export const ARTICLE_STATUS: Record<string, string> = {
   active: 'Sold and produced',
-  close: 'Discontinued: sell the remaining stock, nothing new is planned or made',
-  disable: 'Hidden everywhere: cannot be planned, made or sold',
+  disable: 'Inactive: hidden everywhere, cannot be planned, made or sold',
 };
 
 /**

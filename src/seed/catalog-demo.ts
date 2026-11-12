@@ -1,5 +1,6 @@
 import type { World } from './demo.js';
 import * as cat from '../domain/catalog.js';
+import * as life from '../domain/lifecycle.js';
 import * as bom from '../domain/bom.js';
 
 // Starting data copied from the CRM app's finished-goods master, so both apps describe the same products the same way.
@@ -46,6 +47,7 @@ export async function seedArticles(w: World) {
     const s = await w.as('md', (c) => bom.createStyle(c, { code: a.code, name: a.name, brandId: brand[a.brand], categoryId: category[a.cat], colours: a.colours, cups: a.cups, sizes: a.sizes,
       packing: a.packing, rate: piece.toFixed(2), mrp: mrp.toFixed(2), hsnCode: a.hsn, launchedOn: a.launched ?? null }));
     if (a.status !== 'disable') await w.as('md', (c) => bom.createSkus(c, { styleId: s.id }));
-    if (a.status !== 'active') await w.as('md', (c) => bom.updateStyle(c, { styleId: s.id, expectedVersion: s.version, status: a.status }));
+    if (a.status === 'disable') await w.as('md', (c) => bom.updateStyle(c, { styleId: s.id, expectedVersion: s.version, status: 'disable' }));
+    if (a.status === 'close') await w.as('md', (c) => life.stopProduction(c, { styleId: s.id, stage: 'PLANNING', reason: 'Discontinued: sell the remaining stock' }));
   }
 }

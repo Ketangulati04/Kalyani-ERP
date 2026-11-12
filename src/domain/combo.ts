@@ -13,6 +13,7 @@ import { badRequest, conflict, invalidState, notFound } from '../core/errors.js'
 import { qGt, qSub } from '../core/qty.js';
 import { availability, postMovement, type Leg } from './inventory.js';
 import * as bom from './bom.js';
+import { assertCanProduce } from './lifecycle.js';
 
 const ANY = { anySite: true } as const;
 /** The colour code every combo SKU carries: a combo is a mix of colours. */
@@ -142,6 +143,7 @@ export async function makeCombos(ctx: Ctx, i: { siteId: string; comboSkuId: stri
   if (k.status === 'disable') throw invalidState(`${k.style_code} is disabled`);
   const parts = (await children(ctx.db, k.style_id)).filter((c) => c.combo_sku_id === k.id);
   if (!parts.length) throw invalidState('This combo has no contents');
+  await assertCanProduce(ctx.db, parts.map((c) => c.sku_id).filter(Boolean) as string[], 'PACKING');
   const legs: Leg[] = []; const used: { sku: string; qty: number }[] = []; const short: string[] = [];
   for (const c of parts) {
     if (!c.sku_id) { short.push(`${c.colour_code} ${c.size}: the parent has no such SKU`); continue; }
@@ -181,7 +183,7 @@ export const createCombo = govern('combo.create', createComboNow, async (ctx: Ct
 export const setComboLines = govern('combo.lines', setComboLinesNow, async (ctx: Ctx, i: { styleId: string; lines: ComboLine[] }): Promise<Meta> => ({ entityType: 'product_style', entityId: i.styleId, summary: `Change what goes in combo ${await label(ctx.db, 'product_style', i.styleId)}` }));
 
 /** Change a combo: its contents (until packed), name, prices, packing, status and sizes; new sizes get their combo SKUs. One change. */
-async function saveComboNow(ctx: Ctx, i: { styleId: string; lines?: ComboLine[]; name?: string; packing?: string; rate?: string | null; mrp?: string | null; launchedOn?: string | null; sizes?: string[]; status?: 'active' | 'close' | 'disable' }) {
+async function saveComboNow(ctx: Ctx, i: { styleId: string; lines?: ComboLine[]; name?: string; packing?: string; rate?: string | null; mrp?: string | null; launchedOn?: string | null; sizes?: string[]; status?: 'active' | 'disable' }) {
   if (i.lines) await setComboLines(ctx, { styleId: i.styleId, lines: i.lines });
   const cur = (await ctx.db.query('SELECT version, sizes FROM product_style WHERE id=$1', [i.styleId])).rows[0]; if (!cur) throw notFound('Combo');
   const keep = cur.sizes as string[]; const all = [...keep, ...(i.sizes ?? []).filter((z) => !keep.includes(z))];

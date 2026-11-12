@@ -95,7 +95,7 @@ async function articleFields(db: Db, i: ArticleInput & { hsnCode?: string; gstRa
   return { brandId, categoryId, category: (cat?.name as string | undefined) ?? null, commodity, packing, pcs: packPcs(packing), rate: rate === '' ? null : rate, mrp: mrp === '' ? null : mrp, launchedOn, hsn, gst };
 }
 
-async function createStyleNow(ctx: Ctx, i: ArticleInput & { code: string; name: string; category?: string; description?: string; hsnCode?: string; gstRate?: string; sizes: string[]; colours: (Colour | { code: string; name?: string } | string)[] }) {
+async function createStyleNow(ctx: Ctx, i: ArticleInput & { code: string; name: string; category?: string; description?: string; hsnCode?: string; gstRate?: string; sizes: string[]; colours: (Colour | { code: string; name?: string } | string)[]; status?: 'active' | 'disable' }) {
   await assertCan(ctx.db, ctx.actor.id, 'article.edit', ANY);
   const code = (i.code ?? '').trim().toUpperCase();
   if (!/^[A-Z0-9][A-Z0-9-]{1,15}$/.test(code)) throw badRequest('Article code: 2 to 16 capital letters, digits or dashes, like KL-101');
@@ -106,11 +106,12 @@ async function createStyleNow(ctx: Ctx, i: ArticleInput & { code: string; name: 
   const colours = await resolveColours(ctx.db, i.colours);
   const a = await articleFields(ctx.db, i);
   if ((await ctx.db.query('SELECT 1 FROM product_style WHERE code=$1 OR lower(name)=lower($2)', [code, i.name.trim()])).rowCount) throw badRequest('An article with this code or name already exists');
+  if (i.status && !Object.keys(ARTICLE_STATUS).includes(i.status)) throw badRequest('Status: active or inactive');
   const r = (await ctx.db.query(
-    `INSERT INTO product_style(code,name,category,description,hsn_code,gst_rate,sizes,colours,created_by,brand_id,category_id,commodity,cups,packing,pcs_per_pack,rate,mrp,launched_on)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *`,
+    `INSERT INTO product_style(code,name,category,description,hsn_code,gst_rate,sizes,colours,created_by,brand_id,category_id,commodity,cups,packing,pcs_per_pack,rate,mrp,launched_on,status)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING *`,
     [code, i.name.trim(), a.category ?? (i.category?.trim() || null), i.description?.trim() || null, a.hsn, a.gst, sizes, JSON.stringify(colours), ctx.actor.id,
-     a.brandId, a.categoryId, a.commodity, cups, a.packing, a.pcs, a.rate, a.mrp, a.launchedOn])).rows[0];
+     a.brandId, a.categoryId, a.commodity, cups, a.packing, a.pcs, a.rate, a.mrp, a.launchedOn, i.status ?? 'active'])).rows[0];
   await audit(ctx, { action: 'style.create', entityType: 'product_style', entityId: r.id, after: { code, name: r.name, brand: a.brandId, category: a.category, sizes, colours, cups, packing: a.packing, rate: a.rate, mrp: a.mrp } });
   return r;
 }
@@ -119,7 +120,7 @@ async function createStyleNow(ctx: Ctx, i: ArticleInput & { code: string; name: 
  * Change the article: name, brand, category, prices, packing, status, and the lists of sizes, colours and cups.
  * A size, colour or cup can only be dropped when no SKU and no BOM line uses it. New ones get their SKUs and barcodes made.
  */
-async function updateStyleNow(ctx: Ctx, i: ArticleInput & { styleId: string; expectedVersion: number; name?: string; category?: string; description?: string; hsnCode?: string; gstRate?: string; sizes?: string[]; colours?: (Colour | { code: string; name?: string } | string)[]; status?: 'active' | 'close' | 'disable' }) {
+async function updateStyleNow(ctx: Ctx, i: ArticleInput & { styleId: string; expectedVersion: number; name?: string; category?: string; description?: string; hsnCode?: string; gstRate?: string; sizes?: string[]; colours?: (Colour | { code: string; name?: string } | string)[]; status?: 'active' | 'disable' }) {
   await assertCan(ctx.db, ctx.actor.id, 'article.edit', ANY);
   const s = (await ctx.db.query('SELECT * FROM product_style WHERE id=$1 FOR UPDATE', [i.styleId])).rows[0];
   if (!s) throw notFound('Article');
@@ -129,7 +130,7 @@ async function updateStyleNow(ctx: Ctx, i: ArticleInput & { styleId: string; exp
   const raw = i.colours ? i.colours.map((c) => ({ code: (typeof c === 'string' ? c : c.code).trim().toUpperCase(), name: 'x' })) : s.colours as Colour[];
   checkSizesColours(sizes, raw, cups);
   const colours = i.colours ? await resolveColours(ctx.db, i.colours, s.colours as Colour[]) : s.colours as Colour[];
-  if (i.status && !Object.keys(ARTICLE_STATUS).includes(i.status)) throw badRequest('Status: active, close or disable');
+  if (i.status && !Object.keys(ARTICLE_STATUS).includes(i.status)) throw badRequest('Status: active or inactive');
   if (i.name?.trim() && i.name.trim().toLowerCase() !== String(s.name).toLowerCase() && (await ctx.db.query('SELECT 1 FROM product_style WHERE lower(name)=lower($1) AND id<>$2', [i.name.trim(), s.id])).rowCount) throw badRequest('Another article already has this name');
   for (const gone of (s.sizes as string[]).filter((x) => !sizes.includes(x))) {
     if ((await ctx.db.query('SELECT 1 FROM sku WHERE style_id=$1 AND size=$2', [s.id, gone])).rowCount) throw invalidState(`Size ${gone} already has SKUs and cannot be removed`);
@@ -216,6 +217,8 @@ export async function listStyles(db: Db, userId: string) {
             (SELECT count(*) FROM sku_ean e JOIN sku k ON k.id=e.sku_id WHERE k.style_id=s.id AND e.kind='piece')::int AS n_piece_bc,
             (SELECT count(*) FROM sku_ean e JOIN sku k ON k.id=e.sku_id WHERE k.style_id=s.id AND e.kind='box')::int AS n_box_bc,
             (SELECT count(*) FROM sku k WHERE k.style_id=s.id)::int AS n_skus,
+            s.stop_stage, (SELECT count(DISTINCT k.colour_code) FROM sku k WHERE k.style_id=s.id AND k.closed_at IS NOT NULL)::int AS n_closed,
+            (SELECT count(DISTINCT k.colour_code) FROM sku k WHERE k.style_id=s.id AND k.stop_stage IS NOT NULL)::int AS n_stopped,
             (SELECT b.version FROM bom b WHERE b.style_id=s.id AND b.status='active') AS active_version,
             (SELECT b.status FROM bom b WHERE b.style_id=s.id AND b.status IN ('draft','submitted')) AS open_status
        FROM product_style s LEFT JOIN brand b ON b.id=s.brand_id LEFT JOIN product_category c ON c.id=s.category_id ORDER BY s.code`)).rows;
@@ -565,12 +568,12 @@ export async function setPackStatus(ctx: Ctx, i: { packId: string; status: 'acti
 
 // ── owner approval: these master commands wait for the owner (see core/governance.ts) ──
 export const createStyle = govern('article.create.style', createStyleNow, async (ctx: Ctx, i: ArticleInput & { code: string; name: string; category?: string; description?: string; hsnCode?: string; gstRate?: string; sizes: string[]; colours: (Colour | { code: string; name?: string } | string)[] }): Promise<Meta> => ({ entityType: 'product_style', summary: `New article ${i.code?.toUpperCase()} · ${i.name}` }));
-export const updateStyle = govern('article.update.style', updateStyleNow, async (ctx: Ctx, i: ArticleInput & { styleId: string; expectedVersion: number; name?: string; category?: string; description?: string; hsnCode?: string; gstRate?: string; sizes?: string[]; colours?: (Colour | { code: string; name?: string } | string)[]; status?: 'active' | 'close' | 'disable' }): Promise<Meta> => ({ entityType: 'product_style', entityId: i.styleId, summary: `Change article ${await label(ctx.db, 'product_style', i.styleId)}: ${fieldsOf(i)}` }));
+export const updateStyle = govern('article.update.style', updateStyleNow, async (ctx: Ctx, i: ArticleInput & { styleId: string; expectedVersion: number; name?: string; category?: string; description?: string; hsnCode?: string; gstRate?: string; sizes?: string[]; colours?: (Colour | { code: string; name?: string } | string)[]; status?: 'active' | 'disable' }): Promise<Meta> => ({ entityType: 'product_style', entityId: i.styleId, summary: `Change article ${await label(ctx.db, 'product_style', i.styleId)}: ${fieldsOf(i)}` }));
 export const approveBom = govern('bom.approve', approveBomNow, async (ctx: Ctx, i: { bomId: string; expectedRev: number }): Promise<Meta> => await (async () => { const b = (await ctx.db.query('SELECT b.version, s.code, s.name FROM bom b JOIN product_style s ON s.id=b.style_id WHERE b.id=$1', [i.bomId])).rows[0]; return { entityType: 'bom', entityId: i.bomId, summary: b ? `Approve BOM version ${b.version} of ${b.code} · ${b.name}` : 'Approve a BOM' }; })());
 
 /** New article with every colour · cup · size as a SKU (and its barcodes), as one change for the owner to approve. */
 async function createArticleNow(ctx: Ctx, i: Parameters<typeof createStyleNow>[1]) {
-  const s = await createStyle(ctx, i); await createSkus(ctx, { styleId: s.id }); return s;
+  const s = await createStyle(ctx, i); if (s.status !== 'disable') await createSkus(ctx, { styleId: s.id }); return s;
 }
 /** Change an article and make the SKUs for any new colour, cup or size, as one change. */
 async function saveArticleNow(ctx: Ctx, i: Parameters<typeof updateStyleNow>[1]) {

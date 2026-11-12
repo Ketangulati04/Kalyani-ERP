@@ -1,6 +1,7 @@
 // Finished goods, the same article master as the CRM app, and the Brand, Category and Colour masters it uses.
 import { html, raw, money, chip, esc, dateOnly, type Raw } from './lib.js';
 import { K, S, uid, read, val, act, head, denied, R, opts, toast, kv } from './ctx.js';
+import * as life from '../src/domain/lifecycle.js';
 import * as bom from '../src/domain/bom.js';
 import * as cat from '../src/domain/catalog.js';
 import * as combo from '../src/domain/combo.js';
@@ -18,7 +19,7 @@ const st = {
 const verOf = (table: string, id: string) => read(async (db) => (await db.query(`SELECT version FROM ${table} WHERE id=$1`, [id])).rows[0].version as number);
 const rs = (v: unknown) => (v == null || v === '' ? '–' : money(String(v)));
 const STATUS_TONE: Record<string, string> = { active: 'ok', close: 'warn', disable: 'bad', inactive: 'neutral' };
-const STATUS_LABEL: Record<string, string> = { active: 'Active', close: 'Close', disable: 'Disable', inactive: 'Switched off' };
+const STATUS_LABEL: Record<string, string> = { active: 'Active', close: 'Close', disable: 'Inactive', inactive: 'Switched off' };
 const sChip = (s: string) => html`<span class="chip ${STATUS_TONE[s] ?? 'neutral'}">${STATUS_LABEL[s] ?? s}</span>`;
 const sizesText = (z: string[]) => (z.length > 4 ? `${z[0]} – ${z[z.length - 1]} (${z.length})` : z.join(', '));
 
@@ -62,27 +63,30 @@ export async function finishedView(): Promise<Raw> {
     const selRow = list.find((x) => x.id === st.sel);
     const cmb = selRow?.combo_of ? await combo.getCombo(db, uid(), st.sel, K.world.siteId).catch(() => null) : null;
     const packs = await bom.listPacks(db, uid()).catch(() => []);
-    return { list, sel, cmb, packs, brands: await m('brand'), cats: await m('category'), colours: await m('colour'), create: await can(db, uid(), 'article.edit', ANY),
+    const lc = sel && !selRow?.combo_of ? await life.lifecycleOf(db, st.sel) : null;
+    return { list, sel, cmb, packs, lc, brands: await m('brand'), cats: await m('category'), colours: await m('colour'), create: await can(db, uid(), 'article.edit', ANY),
       make: await can(db, uid(), 'combo.make', { siteId: K.world.siteId }), planOk: await can(db, uid(), 'plan.manage', ANY) };
   });
   if (!d) return denied('Finished goods', 'Every article you make and sell.', 'Your role cannot see finished goods.');
   const f = st.f; const q = f.q.trim().toLowerCase();
-  const list = d.list.filter((x) => (!f.brand || x.brand_id === f.brand) && (!f.cat || x.category_id === f.cat) && (!f.status || x.status === f.status)
+  const stopped = (x: Row) => !!x.stop_stage || x.n_stopped > 0;
+  const list = d.list.filter((x) => (!f.brand || x.brand_id === f.brand) && (!f.cat || x.category_id === f.cat) && (!f.status || (f.status === 'stopped' ? stopped(x) : f.status === 'closed' ? x.n_closed > 0 : x.status === f.status))
     && (!q || x.code.toLowerCase().includes(q) || x.name.toLowerCase().includes(q) || (x.colours as { name: string }[]).some((c) => c.name.toLowerCase().includes(q))));
   const n = (s: string) => d.list.filter((x) => x.status === s).length;
   const tiles = html`<section class="card crm-sum"><div class="crm-k"><span>Articles</span><b>${d.list.filter((x) => !x.combo_of).length}</b></div><div class="crm-k"><span>Active</span><b>${n('active')}</b></div>
-    <div class="crm-k"><span>Close</span><b class="${n('close') ? 'warn-t' : ''}">${n('close')}</b></div><div class="crm-k"><span>Disable</span><b class="${n('disable') ? 'bad-t' : ''}">${n('disable')}</b></div>
+    <div class="crm-k"><span>Inactive</span><b class="${n('disable') ? 'bad-t' : ''}">${n('disable')}</b></div><div class="crm-k"><span>Production stopped</span><b class="${d.list.filter(stopped).length ? 'warn-t' : ''}">${d.list.filter(stopped).length}</b></div>
+    <div class="crm-k"><span>Colours closed</span><b>${d.list.reduce((a, x) => a + (x.n_closed ?? 0), 0)}</b></div>
     <div class="crm-k"><span>Packs</span><b>${d.packs.length}</b></div></section>`;
   const filters = html`<div class="row"><input id="ct-q" type="search" placeholder="Code, name or colour" value="${f.q}" style="flex:1;min-width:160px" aria-label="Search articles" />
     <select id="ct-fb" aria-label="Brand">${opts(d.brands.map((b) => ({ id: b.id, label: b.name })), f.brand, 'All brands')}</select>
     <select id="ct-fc" aria-label="Category">${opts(d.cats.map((c) => ({ id: c.id, label: c.name })), f.cat, 'All categories')}</select>
-    <select id="ct-fs" aria-label="Status">${opts(Object.keys(cat.ARTICLE_STATUS).map((s) => ({ id: s, label: STATUS_LABEL[s] })), f.status, 'Any status')}</select></div>`;
+    <select id="ct-fs" aria-label="Status">${opts([...Object.keys(cat.ARTICLE_STATUS).map((s) => ({ id: s, label: STATUS_LABEL[s] })), { id: 'stopped', label: 'Production stopped' }, { id: 'closed', label: 'Has a closed colour' }], f.status, 'Any status')}</select></div>`;
   const table = list.length ? html`<div class="scroll"><table class="mini fg-table"><thead><tr><th>Article</th><th>Brand</th><th>Category</th><th class="r">WSP</th><th class="r">MRP</th>
       <th>Colours</th><th>Cups</th><th>Sizes</th><th>BOM versions</th><th>Status</th><th></th></tr></thead><tbody>${list.map((x) => html`<tr class="pick ${x.id === st.sel ? 'on' : ''}" tabindex="0" data-act="ct-pick" data-id="${x.id}">
         <td><b class="mono">${x.code}</b>${x.combo_of ? html` <span class="chip info">Combo</span>` : ''}<br>${x.name}</td><td>${x.brand ?? '–'}</td><td>${x.category_name ?? x.category ?? '–'}</td>
         <td class="r">${rs(x.rate)}</td><td class="r"><b>${rs(x.mrp)}</b></td><td>${x.combo_of ? mixText(x) : (x.colours as { name: string }[]).map((c) => c.name).join(', ')}</td><td>${(x.cups as string[]).join(', ') || '–'}</td>
         <td>${sizesText(x.sizes)}</td>
-        <td>${x.n_boms ? html`${x.n_boms} version${x.n_boms === 1 ? '' : 's'}<br><small>${x.active_version ? `v${x.active_version} in use` : x.open_status ? `being prepared` : 'none approved'}</small>` : html`<small class="muted">none</small>`}</td><td>${sChip(x.status)}</td>
+        <td>${x.n_boms ? html`${x.n_boms} version${x.n_boms === 1 ? '' : 's'}<br><small>${x.active_version ? `v${x.active_version} in use` : x.open_status ? `being prepared` : 'none approved'}</small>` : html`<small class="muted">none</small>`}</td><td>${sChip(x.status)}${x.stop_stage ? html`<br><span class="chip warn">Stopped from ${life.STOP_LABEL[x.stop_stage as life.StopStage]}</span>` : x.n_stopped ? html`<br><span class="chip warn">${x.n_stopped} colour${x.n_stopped === 1 ? '' : 's'} stopped</span>` : ''}${x.n_closed ? html`<br><small class="muted">${x.n_closed} colour${x.n_closed === 1 ? '' : 's'} closed</small>` : ''}</td>
         <td class="r"><button class="sm" data-act="ct-view" data-id="${x.id}">View</button>${d.create ? html` <button class="sm" data-act="ct-editrow" data-id="${x.id}">Edit</button>` : ''}</td></tr>`)}</tbody></table></div>` : html`<p class="empty">No articles match.</p>`;
   const packs = html`<section class="card"><div class="row between"><h2>Packs</h2><a href="#products" data-view="products" class="link">Make packs in Products → BOM &amp; packs →</a></div>
     <p class="sub">Final boxes made on the BOM &amp; packs screen: a pack holds one or more SKUs and is sold as one item. Each gets its own barcode when it is made.</p>
@@ -94,7 +98,34 @@ export async function finishedView(): Promise<Raw> {
   <section class="card">${filters}${table}</section>${packs}`;
 }
 
-type FD = { brands: Row[]; cats: Row[]; colours: Row[] };
+type FD = { brands: Row[]; cats: Row[]; colours: Row[]; lc?: Awaited<ReturnType<typeof life.lifecycleOf>> | null };
+const stageOpts = life.STOP_STAGES.map((x) => ({ id: x, label: `${life.STOP_LABEL[x]} onwards` }));
+/** Close a colour (with the colour that replaces it), stop production of the article or a colour from a stage, and undo either. */
+function lifecyclePanel(d: FD, s: Row): Raw {
+  const lc = d.lc; if (!lc || s.combo_of) return html``;
+  const open = lc.colours.filter((c) => !c.closed_at);
+  const inArt = new Set((s.colours as { code: string }[]).map((c) => c.code));
+  const state = (c: (typeof lc.colours)[number]) => html`${c.closed_at ? html`<span class="chip neutral">Closed ${dateOnly(c.closed_at)}</span>${c.replaced_by ? html` <small>→ ${c.replaced_name} (${c.replaced_by})</small>` : ''}` : ''}
+    ${c.stop_stage ? html` <span class="chip warn">Stopped from ${life.STOP_LABEL[c.stop_stage as life.StopStage]}</span>` : ''}${!c.closed_at && !c.stop_stage ? html`<span class="chip ok">In production</span>` : ''}`;
+  return html`<section class="card" id="ct-life"><h2>Colours and production</h2>
+    <p class="sub">Close a colour that is being dropped (its stock can still be sold, nothing new is planned or cut) and name the colour that takes its place. Stop production of the whole article or one colour from a stage: that stage and every later one is blocked. Changes go to the owner for approval.</p>
+    <div class="scroll"><table class="mini"><thead><tr><th>Colour</th><th class="r">SKUs</th><th>State</th><th>Why</th><th></th></tr></thead><tbody>
+      <tr><td><b>Whole article</b></td><td class="r">${lc.colours.reduce((a, c) => a + c.skus, 0)}</td><td>${lc.stop ? html`<span class="chip warn">Stopped from ${life.STOP_LABEL[lc.stop]}</span> <small>${lc.stoppedAt ? dateOnly(lc.stoppedAt) : ''}</small>` : html`<span class="chip ok">In production</span>`}</td><td><small>${lc.reason ?? ''}</small></td>
+        <td>${lc.stop ? html`<button class="sm" data-act="lc-resume" data-id="">Start production again</button>` : ''}</td></tr>
+      ${lc.colours.map((c) => html`<tr><td>${c.name} <small class="mono">${c.code}</small></td><td class="r">${c.skus}</td><td>${state(c)}</td><td><small>${c.reason ?? ''}</small></td>
+        <td>${c.closed_at ? html`<button class="sm" data-act="lc-reopen" data-id="${c.code}">Open again</button> ` : ''}${c.stop_stage ? html`<button class="sm" data-act="lc-resume" data-id="${c.code}">Start again</button>` : ''}</td></tr>`)}</tbody></table></div>
+    <div class="grid2">
+      <fieldset><legend>Close a colour</legend>
+        <label>Colour to close<select id="lc-close-col">${opts(open.map((c) => ({ id: c.code, label: `${c.name} · ${c.code}` })), '', 'Choose…')}</select></label>
+        <label>New colour in its place <small>(optional)</small><select id="lc-close-new">${opts(d.colours.filter((c) => c.status === 'active').map((c) => ({ id: c.code, label: `${c.name} · ${c.code}${inArt.has(c.code) ? ' (already in the article)' : ''}` })), '', 'No new colour')}</select></label>
+        <label>Why<input id="lc-close-why" placeholder="e.g. colour not selling" /></label>
+        <div class="row"><button data-act="lc-close">Close colour</button></div></fieldset>
+      <fieldset><legend>Stop production</legend>
+        <label>What<select id="lc-stop-what">${opts(lc.colours.map((c) => ({ id: c.code, label: `Colour ${c.name} · ${c.code}` })), '', 'Complete article')}</select></label>
+        <label>Block from stage<select id="lc-stop-stage">${opts(stageOpts, 'PLANNING')}</select></label>
+        <label>Why<input id="lc-stop-why" placeholder="e.g. fabric quality issue" /></label>
+        <div class="row"><button data-act="lc-stop">Stop production</button></div></fieldset></div></section>`;
+}
 function articleForm(d: FD, s: Row | null): Raw {
   const v = (k: string, dflt: unknown = '') => st.draft[k] ?? String(dflt ?? '');
   const on = (list: Row[], keep: string[]) => list.filter((x) => x.status === 'active' || keep.includes(x.id) || keep.includes(x.code));
@@ -115,7 +146,7 @@ function articleForm(d: FD, s: Row | null): Raw {
       <label>WSP (₹ per piece) <small>(wholesale price)</small><input id="ct-rate" inputmode="decimal" value="${v('ct-rate', s?.rate)}" /></label>
       <label>MRP per piece (₹)<input id="ct-mrp" inputmode="decimal" value="${v('ct-mrp', s?.mrp)}" placeholder="Printed MRP of one piece" /></label>
       <label>Launched on <small>(optional)</small><input id="ct-launch" type="date" value="${v('ct-launch', s?.launched_on)}" /></label>
-      ${s ? html`<label>Status<select id="ct-status">${opts(Object.entries(cat.ARTICLE_STATUS).map(([k, t]) => ({ id: k, label: `${STATUS_LABEL[k]}: ${t}` })), v('ct-status', s.status))}</select></label>` : ''}</div>
+      <label>Status<select id="ct-status">${opts([{ id: 'active', label: 'Active' }, { id: 'disable', label: 'Inactive' }], v('ct-status', s?.status === 'disable' ? 'disable' : 'active'))}</select></label></div>
     ${pcs > 1 ? '' : ''}
     <fieldset><legend>Colours <small>(from the Colours master)</small></legend>
       <div class="row"><select id="ct-col-add" aria-label="Add a colour">${opts(on(d.colours, cols).filter((c) => !cols.includes(c.code)).map((c) => ({ id: c.code, label: `${c.name} · ${c.code}` })), '', 'Add a colour…')}</select>
@@ -134,7 +165,7 @@ function detail(d: FD & { create: boolean }, sel: Awaited<ReturnType<typeof bom.
   const colName = new Map((s.colours as { code: string; name: string }[]).map((c) => [c.code, c.name]));
   const missing = (s.colours as unknown[]).length * Math.max(1, (s.cups as string[]).length) * (s.sizes as string[]).length - sel.skus.length;
   const noBc = sel.skus.filter((k: Row) => !k.ean_piece || !k.ean_box).length;
-  if (st.form === 'edit' && d.create) return html`<div id="ct-detail">${articleForm(d, s)}</div>`;
+  if (st.form === 'edit' && d.create) return html`<div id="ct-detail">${articleForm(d, s)}${lifecyclePanel(d, s)}</div>`;
   if (st.form === 'combo-new' && d.create) return comboForm(row, null, false);
   const boms = (sel.boms ?? []) as Row[];
   const info = html`<div class="kvs">${kv('Brand', row.brand ?? '–')}${kv('Category', row.category_name ?? s.category ?? '–')}${kv('HSN code', s.hsn_code ?? '–')}${kv('Commodity', s.commodity ?? '–')}
@@ -148,7 +179,8 @@ function detail(d: FD & { create: boolean }, sel: Awaited<ReturnType<typeof bom.
     <div class="row">${d.create ? html`<button class="primary" data-act="ct-edit-art">Edit article</button>` : ''}<button data-act="ct-close">Close</button></div></div>
     ${info}${d.create ? '' : html`<p class="sub">Only the business owner, the master-data steward or the engineer can change articles.</p>`}
     ${d.create && missing > 0 && s.status !== 'disable' ? html`<div class="row"><button data-act="ct-skus">Make ${missing} missing SKU${missing === 1 ? '' : 's'}</button></div>` : ''}${noBc && d.create ? html`<div class="row"><button data-act="ct-bc">Make missing barcodes</button></div>` : ''}
-    <p class="sub">Status: ${STATUS_LABEL[s.status]} — ${cat.ARTICLE_STATUS[s.status]}.</p>${versions}</section>`;
+    <p class="sub">Status: ${STATUS_LABEL[s.status]} — ${cat.ARTICLE_STATUS[s.status] ?? ''}.${d.lc?.stop ? ` Production stopped from ${life.STOP_LABEL[d.lc.stop]}${d.lc.reason ? ` (${d.lc.reason})` : ''}.` : ''}
+      ${(d.lc?.colours ?? []).filter((c) => c.closed_at || c.stop_stage).map((c) => ` ${c.name}: ${c.closed_at ? `closed${c.replaced_name ? `, replaced by ${c.replaced_name}` : ''}` : ''}${c.closed_at && c.stop_stage ? ', ' : ''}${c.stop_stage ? `stopped from ${life.STOP_LABEL[c.stop_stage as life.StopStage]}` : ''}.`).join('')}</p>${versions}</section>`;
 }
 
 // ───────────────────────── events ─────────────────────────
@@ -164,7 +196,12 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
   const b = t.closest('[data-act]') as HTMLElement | null; if (!b) return false;
   const a = b.dataset.act!, id = b.dataset.id ?? '';
   const done = async () => { await R.render(); return true; };
+  const lcAct = async (msg: string, fn: Parameters<typeof act>[1]) => { await act(msg, fn); return true; };
   switch (a) {
+    case 'lc-close': return lcAct('Colour closed', (c) => life.closeColour(c, { styleId: st.sel, colour: val('lc-close-col'), replaceWith: val('lc-close-new') || null, reason: val('lc-close-why') }));
+    case 'lc-reopen': return lcAct('Colour opened again', (c) => life.reopenColour(c, { styleId: st.sel, colour: id }));
+    case 'lc-stop': return lcAct('Production stopped', (c) => life.stopProduction(c, { styleId: st.sel, colour: val('lc-stop-what') || null, stage: val('lc-stop-stage') as life.StopStage, reason: val('lc-stop-why') }));
+    case 'lc-resume': return lcAct('Production started again', (c) => life.resumeProduction(c, { styleId: st.sel, colour: id || null }));
     case 'ct-add': { const k = id as Kind; st.adding[k] = !st.adding[k]; return done(); }
     case 'ct-edit': { const [k, rid] = id.split(':') as [Kind, string]; st.edit[k] = st.edit[k] === rid ? '' : rid; return done(); }
     case 'ct-toggle': {
@@ -210,7 +247,7 @@ export async function onSubmit(form: string, f?: HTMLElement): Promise<boolean> 
       const r = await act('Combo saved with its SKUs and barcodes', (c) => combo.createCombo(c, { parentId: pid, code: val('cb-code'), lines, sizes, cups, ...common }));
       if (r) { st.form = ''; st.draft = {}; st.sel = r.id; await R.render(); toDetail(); } return true;
     }
-    const v = await verOf('product_style', sid); const status = (val('cb-status') || undefined) as 'active' | 'close' | 'disable' | undefined;
+    const v = await verOf('product_style', sid); const status = (val('cb-status') || undefined) as 'active' | 'disable' | undefined;
     const r = await act('Combo saved', (c) => combo.saveCombo(c, { styleId: sid, lines: f!.querySelector('input[data-cbline]') ? lines : undefined, ...common, sizes, status }));
     if (r) { st.form = ''; st.draft = {}; await R.render(); toDetail(); } return true;
   }
@@ -222,10 +259,10 @@ export async function onSubmit(form: string, f?: HTMLElement): Promise<boolean> 
     sizes: [...new Set([...checks('ct-size'), ...val('ct-size-other').split(',').map((x) => x.trim()).filter(Boolean)])], colours: checks('ct-col'), cups: checks('ct-cup'),
   };
   if (!sid) {
-    const r = await act('Article saved with its SKUs and barcodes', (c) => bom.createArticle(c, { code: val('ct-code'), ...fields }));
+    const r = await act('Article saved with its SKUs and barcodes', (c) => bom.createArticle(c, { code: val('ct-code'), ...fields, status: (val('ct-status') || 'active') as 'active' | 'disable' }));
     if (r) { st.form = ''; st.draft = {}; st.sel = r.id; await R.render(); } return true;
   }
-  const v = await verOf('product_style', sid); const status = (val('ct-status') || undefined) as 'active' | 'close' | 'disable' | undefined;
+  const v = await verOf('product_style', sid); const status = (val('ct-status') || undefined) as 'active' | 'disable' | undefined;
   const r = await act('Article saved', (c) => bom.saveArticle(c, { styleId: sid, expectedVersion: v, ...fields, status }));
   if (r) { st.form = ''; st.draft = {}; await R.render(); toDetail(); } return true;
 }
