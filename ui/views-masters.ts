@@ -90,6 +90,8 @@ function levelsPanel(it: Record<string, any>, levels: Lv[], colours: { code: str
     ${edit && !it.colour_code && !base && bases.length ? html`<form class="row" data-form="lv-attach"><span>Or make this a colour of</span><select id="lv-base">${opts(bases.map((b) => ({ id: b.id, label: `${b.code} · ${b.name}` })))}</select><select id="lv-colour">${opts(colours.filter((c) => c.status === 'active').map((c) => ({ id: c.code, label: c.name })))}</select><button type="submit">Make it a colour</button></form>` : ''}`;
 }
 
+/** Keep what is typed in the new-material form across re-renders. */
+const capMat = () => document.querySelectorAll('form[data-form=newmat] input[id], form[data-form=newmat] select[id]').forEach((e) => { const x = e as HTMLInputElement; if (x.id !== 'mat-col-add') st.draft[x.id] = x.value; });
 /** Materials and their types on one screen: a tab for each. */
 let matTab: 'materials' | 'types' = 'materials';
 export const setMatTab = (t: 'materials' | 'types') => { matTab = t; };
@@ -106,7 +108,8 @@ async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
     const c = (p: string) => can(db, uid(), p, ANY);
     const levels = keep('FABRIC') ? ((await lv.stockLevels(db, uid())) ?? []) : [];
     const colours = (await cat.listMasters(db, uid(), 'colour').catch(() => [])) as { code: string; name: string; status: string }[];
-    return { types, all, list, sel, made, levels, colours, units: await md.listUnits(db), create: await c('item.create'), edit: await c('item.edit'), submit: await c('item.submit'), approve: await c('item.approve'), deact: await c('item.deactivate') };
+    const whs = (await db.query(`SELECT id, code, name, department FROM location WHERE level='WAREHOUSE' AND status='active' ORDER BY name`)).rows as { id: string; code: string; name: string; department: string | null }[];
+    return { types, all, list, sel, made, levels, colours, whs, units: await md.listUnits(db), create: await c('item.create'), edit: await c('item.edit'), submit: await c('item.submit'), approve: await c('item.approve'), deact: await c('item.deactivate') };
   });
   if (!d.types.length && !d.all.length) return denied('Materials', 'Everything you buy, make or sell.', 'Your role cannot see the materials list.');
   const low = d.all.filter((m) => m.status === 'active' && m.reorder_level && Number(m.on_hand) < Number(m.reorder_level));
@@ -119,16 +122,24 @@ async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
   const fld = (a: md.AttrDef, cur: unknown, p: string) => html`<label>${a.label}${a.unit ? html` <small>(${a.unit})</small>` : ''}${a.required ? html` <small>required</small>` : ''}<input id="${p}${a.key}" ${a.type === 'number' ? raw('inputmode="decimal"') : ''} value="${cur ?? ''}" /></label>`;
   return html`${head(FGM ? 'Finished goods' : 'Materials', FGM ? 'What you sell: garments made from styles, boxed packs, and anything else you stock for sale.' : 'Everything you buy or make for production. Each belongs to a type, so nothing is described twice.', d.create ? html`<button class="primary" data-act="mat-new">${FGM ? 'New finished good' : 'New material'}</button>` : undefined)}
   ${bulkBar('materials', d.create)}
-  ${open.has('newmat') && d.create ? html`<form class="card form" data-form="newmat" id="newmat-form"><h2>New material</h2>
-    <label>Type<select id="mat-type">${opts(d.types.filter((t) => t.status === 'active').map((t) => ({ id: t.id, label: `${t.name} · ${KIND_LABEL[t.kind]}` })), st.newType, 'Choose a type…')}</select></label>
-    ${nt ? html`<p class="sub">Code will be given automatically (${nt.code_prefix}-…). ${nt.attr_schema.length ? 'This type needs: ' + nt.attr_schema.map((a: md.AttrDef) => a.label).join(', ') + '.' : ''}</p>
-    <div class="grid2"><label>Name<input id="mat-name" required value="${dv('mat-name')}" /></label>
-    <label>Unit<select id="mat-unit">${opts(d.units.map((u) => ({ id: u.code, label: `${u.name} (${u.code})` })), dv('mat-unit', nt.default_unit))}</select></label>
-    <label>HSN code<input id="mat-hsn" inputmode="numeric" value="${dv('mat-hsn')}" /></label><label>GST %<input id="mat-gst" inputmode="decimal" value="${dv('mat-gst')}" /></label>
-    <label>Reorder level<input id="mat-reorder" inputmode="decimal" value="${dv('mat-reorder')}" /></label><label>Notes<input id="mat-desc" value="${dv('mat-desc')}" /></label>
-    ${nt ? matUnitFields('mu-', nt, null, (k) => dv(k)) : ''}
-    ${nt.attr_schema.map((a: md.AttrDef) => fld(a, dv('na-' + a.key), 'na-'))}</div>
-    <div class="row"><button class="primary" type="submit">Save as draft</button><button type="button" data-act="mat-new">Cancel</button></div>` : html`<p class="empty">Pick a type first. The form then asks for exactly what that type needs.</p>`}</form>` : ''}
+  ${open.has('newmat') && d.create ? (() => { const unitOpts = d.units.map((u) => ({ id: u.code, label: `${u.name} (${u.code})` })); const pu = dv('mat-pu', 'KG'), bu = dv('mat-bu', 'M');
+    const picked = (st.draft['mat-cols'] ?? '').split(',').filter(Boolean); const fab = (pu === 'KG' && bu === 'M') || (pu === 'M' && bu === 'KG');
+    return html`<form class="card form" data-form="newmat" id="newmat-form"><h2>New material</h2>
+    <div class="grid2"><label>Type<select id="mat-type" required>${opts(d.types.filter((t) => t.status === 'active').map((t) => ({ id: t.id, label: `${t.name} · ${KIND_LABEL[t.kind]}` })), st.newType, 'Choose a type…')}</select></label>
+      <label>Name<input id="mat-name" required value="${dv('mat-name')}" placeholder="e.g. Cotton lycra jersey 200 GSM" /></label>
+      <label>Purchase unit <small>(what vendors sell in)</small><select id="mat-pu" data-mat="u">${opts(unitOpts, pu)}</select></label>
+      <label>BOM unit <small>(stock and BOMs count in it)</small><select id="mat-bu" data-mat="u">${opts(unitOpts, bu)}</select></label>
+      ${pu !== bu ? html`<label>${bu} in 1 ${pu} <small>${fab ? '(blank = worked out from GSM and width)' : ''}</small><input id="mat-pf" inputmode="decimal" value="${dv('mat-pf')}" /></label>` : ''}
+      <label>Vendor technical name <small>(what the vendor calls it)</small><input id="mat-vn" value="${dv('mat-vn')}" placeholder="e.g. CLJ-200 SJ" /></label>
+      <label>HSN code<input id="mat-hsn" inputmode="numeric" value="${dv('mat-hsn')}" /></label><label>GST %<input id="mat-gst" inputmode="decimal" value="${dv('mat-gst')}" /></label>
+      <label>GSM<input id="mat-gsm" inputmode="decimal" value="${dv('mat-gsm')}" /></label><label>Width (cm)<input id="mat-width" inputmode="decimal" value="${dv('mat-width')}" /></label>
+      <label>Default warehouse<select id="mat-wh">${opts(d.whs.map((w) => ({ id: w.id, label: `${w.name}${w.department ? ' · ' + w.department : ''}` })), dv('mat-wh'), 'None')}</select></label>
+      <label>Purchase in pack of <small>(${pu}; blank = any quantity)</small><input id="mat-pack" inputmode="decimal" value="${dv('mat-pack')}" /></label></div>
+    <fieldset><legend>Colours <small>(each becomes its own colour material; leave empty for one material)</small></legend>
+      <div class="row"><select id="mat-col-add" aria-label="Add a colour">${opts(d.colours.filter((c) => c.status === 'active' && !picked.includes(c.code)).map((c) => ({ id: c.code, label: `${c.name} · ${c.code}` })), '', 'Add a colour…')}</select></div>
+      <div class="col-chips">${picked.length ? picked.map((code) => html`<span class="col-chip">${d.colours.find((c) => c.code === code)?.name ?? code} <small class="mono">${code}</small><button type="button" class="ghost sm" data-act="mat-col-del" data-id="${code}" aria-label="Remove">✕</button></span>`) : html`<small class="muted">No colours added.</small>`}</div></fieldset>
+    <p class="sub">The code is given from the type. Saved as a draft; send it for approval when ready.</p>
+    <div class="row"><button class="primary" type="submit">Save as draft</button><button type="button" data-act="mat-new">Cancel</button></div></form>`; })() : ''}
   <section class="card crm-sum"><div class="crm-k"><span>${FGM ? 'Finished goods' : 'Materials'}</span><b>${d.all.length}</b></div><div class="crm-k"><span>In use</span><b>${d.all.filter((m) => m.status === 'active').length}</b></div>
     <div class="crm-k"><span>Waiting for approval</span><b class="${waiting.length ? 'warn-t' : ''}">${waiting.length}</b></div>${FGM ? html`<div class="crm-k"><span>Below reorder level</span><b class="${low.length ? 'bad-t' : ''}">${low.length}</b></div>` : html`<button class="crm-k tilebtn ${st.lvl === 'below_msl' ? 'on' : ''}" data-act="lv-filter" data-id="below_msl"><span>Below MSL</span><b class="${lvCount(d.levels, 'below_msl') ? 'bad-t' : ''}">${lvCount(d.levels, 'below_msl')}</b></button><button class="crm-k tilebtn ${st.lvl === 'reorder' ? 'on' : ''}" data-act="lv-filter" data-id="reorder"><span>To reorder</span><b class="${lvCount(d.levels, 'reorder') ? 'warn-t' : ''}">${lvCount(d.levels, 'reorder')}</b></button>`}</section>
   ${!FGM ? reorderCard(d.levels) : ''}
@@ -138,18 +149,29 @@ async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
     ${d.list.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Code</th><th>Name</th><th>Type</th><th class="r">In stock</th>${FGM ? '' : html`<th>Level</th>`}<th>Status</th></tr></thead><tbody>${grouped(d.list, d.levels).map((m) => { const lowM = m.status === 'active' && m.reorder_level && Number(m.on_hand) < Number(m.reorder_level);
       return html`<tr class="pick ${m.id === st.mat ? 'on' : ''}" data-act="mat-pick" data-id="${m.id}" tabindex="0"><td>${m.colour_code ? html`<span class="muted">↳</span> ` : ''}${m.code}</td><td>${m.colour_code ? html`<small class="muted">${m.name}</small>` : m.name}${lvBase(d.levels, m.id) ? html`<br><small>${lvBase(d.levels, m.id)!.colours.length} colours</small>` : ''}</td><td><small>${m.type_name ?? 'no type'}${FGM && d.made.has(m.id) ? ' · from a style or pack' : ''}</small></td><td class="r">${lvBase(d.levels, m.id) ? html`<b>${qty(String(lvBase(d.levels, m.id)!.stock))}</b>` : qty(m.on_hand)} ${m.stock_unit}${FGM && lowM ? html` <span class="chip bad">low</span>` : ''}</td>${FGM ? '' : html`<td>${lvChip(lvOf(d.levels, m.id)?.status)}</td>`}<td>${sChip(m.status)}</td></tr>`; })}</tbody></table></div>` : html`<p class="empty">Nothing matches.</p>`}</div>
   <div class="card">${s && it ? html`<h2>${it.name} ${sChip(it.status)}</h2><p class="sub">${it.code} · ${it.type_name ?? 'no type'} · counted in ${it.stock_unit} · ${it.tracking === 'ROLL' ? 'tracked by roll' : it.tracking === 'LOT' ? 'tracked by lot' : 'not tracked'}</p>
-    ${open.has('editmat') && d.edit && it.status !== 'submitted' ? html`<form class="form" data-form="editmat"><div class="grid2"><label>Name<input id="em-name" value="${it.name}" /></label><label>HSN code<input id="em-hsn" value="${it.hsn_code ?? ''}" /></label><label>GST %<input id="em-gst" value="${it.gst_rate ?? ''}" /></label><label>Reorder level<input id="em-reorder" value="${it.reorder_level ? Number(it.reorder_level) : ''}" /></label><label>Notes<input id="em-desc" value="${it.description ?? ''}" /></label>
-      ${(it.attr_schema ?? []).map((a: md.AttrDef) => fld(a, it.attributes?.[a.key], 'ea-'))}</div>
-      ${(() => { const ty = d.types.find((x) => x.id === it.material_type_id); return ty ? matUnitFields('emu-', ty, it, () => '') : ''; })()}<div class="row"><button class="primary" type="submit">Save changes</button><button type="button" data-act="mat-edit">Cancel</button></div></form>` : html`
+    ${open.has('editmat') && d.edit && it.status !== 'submitted' ? html`<form class="form" data-form="editmat"><div class="grid2"><label>Name<input id="em-name" value="${it.name}" /></label>
+      <label>Purchase unit<select id="em-pu">${opts(d.units.map((u) => ({ id: u.code, label: `${u.name} (${u.code})` })), it.purchase_unit ?? it.stock_unit)}</select></label>
+      <label>BOM unit <small>(fixed once stock is counted in it)</small><input value="${it.stock_unit}" disabled /></label>
+      <label>${it.stock_unit} in 1 purchase unit <small>(blank = worked out from GSM and width, for fabric)</small><input id="em-pf" inputmode="decimal" value="${it.purchase_factor_src === 'typed' && it.purchase_factor ? Number(it.purchase_factor) : ''}" /></label>
+      <label>Vendor technical name<input id="em-vn" value="${it.vendor_name ?? ''}" /></label>
+      <label>HSN code<input id="em-hsn" value="${it.hsn_code ?? ''}" /></label><label>GST %<input id="em-gst" value="${it.gst_rate ?? ''}" /></label>
+      <label>GSM<input id="em-gsm" inputmode="decimal" value="${it.attributes?.gsm ?? ''}" /></label><label>Width (cm)<input id="em-width" inputmode="decimal" value="${it.attributes?.width ?? it.attributes?.widthCm ?? ''}" /></label>
+      <label>Default warehouse<select id="em-wh">${opts(d.whs.map((w) => ({ id: w.id, label: w.name })), it.default_location_id ?? '', 'None')}</select></label>
+      <label>Purchase in pack of<input id="em-pack" inputmode="decimal" value="${it.purchase_pack ? Number(it.purchase_pack) : ''}" /></label><label>Notes<input id="em-desc" value="${it.description ?? ''}" /></label></div>
+      ${it.status === 'active' ? html`<p class="sub">This material is in use, so the change goes to the owner for approval; the current details stay until then.</p>` : ''}
+      <div class="row"><button class="primary" type="submit">Save changes</button><button type="button" data-act="mat-edit">Cancel</button></div></form>` : html`
     ${(() => { const ty = d.types.find((x) => x.id === it.material_type_id); return ty ? html`<p class="note">${unitsText(effectiveUnits(ty, it))}${it.purchase_factor ? (it.purchase_factor_src === 'auto' ? ' The conversion is worked out from this material\'s width and GSM.' : ' This material has its own conversion.') : ''}</p>` : ''; })()}
-    <div class="kvs"><div class="kv"><span>HSN code</span><b>${it.hsn_code ?? '–'}</b></div><div class="kv"><span>GST</span><b>${it.gst_rate ? Number(it.gst_rate) + '%' : '–'}</b></div><div class="kv"><span>Reorder level</span><b>${it.reorder_level ? qty(it.reorder_level) + ' ' + it.stock_unit : '–'}</b></div>
+    <div class="kvs"><div class="kv"><span>Purchase unit</span><b>${it.purchase_unit ?? it.stock_unit}${it.purchase_unit && it.purchase_factor ? ` (1 = ${Number(it.purchase_factor)} ${it.stock_unit})` : ''}</b></div><div class="kv"><span>BOM unit</span><b>${it.stock_unit}</b></div>
+      <div class="kv"><span>Vendor technical name</span><b>${it.vendor_name ?? '–'}</b></div><div class="kv"><span>GSM · width</span><b>${it.attributes?.gsm ?? '–'} · ${it.attributes?.width ?? it.attributes?.widthCm ?? '–'} cm</b></div>
+      <div class="kv"><span>Default warehouse</span><b>${d.whs.find((w) => w.id === it.default_location_id)?.name ?? '–'}</b></div><div class="kv"><span>Purchase in pack of</span><b>${it.purchase_pack ? Number(it.purchase_pack) : '–'}</b></div>
+      <div class="kv"><span>HSN code</span><b>${it.hsn_code ?? '–'}</b></div><div class="kv"><span>GST</span><b>${it.gst_rate ? Number(it.gst_rate) + '%' : '–'}</b></div><div class="kv"><span>Reorder level</span><b>${it.reorder_level ? qty(it.reorder_level) + ' ' + it.stock_unit : '–'}</b></div>
       ${(it.attr_schema ?? []).map((a: md.AttrDef) => html`<div class="kv"><span>${a.label}</span><b>${it.attributes?.[a.key] ?? '–'}${it.attributes?.[a.key] && a.unit ? ' ' + a.unit : ''}</b></div>`)}</div>
     ${it.description ? html`<p>${it.description}</p>` : ''}`}
     <div class="row">${d.edit && it.status !== 'submitted' && !open.has('editmat') && !(FGM && d.made.has(it.id)) ? html`<button data-act="mat-edit">Edit</button>` : ''}${FGM && d.made.has(it.id) ? html`<small class="sub">Made from a style or pack. Change it on the Products screen.</small>` : ''}
       ${it.status === 'draft' && d.submit ? html`<button class="primary" data-act="mat-submit">Send for approval</button>` : ''}
       ${it.status === 'submitted' && d.approve && !mine ? html`<button class="primary" data-act="mat-approve">Approve</button>` : ''}${it.status === 'submitted' && mine ? html`<small class="sub">Waiting for someone else to approve. You cannot approve what you made.</small>` : ''}
-      ${it.status === 'active' && d.deact ? html`<button data-act="mat-offopen">Switch off…</button>` : ''}${it.status === 'inactive' && d.deact ? html`<button data-act="mat-on">Switch back on</button>` : ''}</div>
-    ${open.has('matoff') ? html`<form class="row" data-form="mat-off"><input id="mat-reason" placeholder="Why is it being switched off?" style="flex:1" /><button type="submit">Confirm</button></form>` : ''}
+      ${it.status === 'active' && d.deact ? html`<button data-act="mat-offopen">Make inactive…</button>` : ''}${it.status === 'inactive' && d.deact ? html`<button data-act="mat-on">Make active</button>` : ''}</div>
+    ${open.has('matoff') ? html`<form class="row" data-form="mat-off"><input id="mat-reason" placeholder="Why is it being made inactive? (the owner approves)" style="flex:1" /><button type="submit">Confirm</button></form>` : ''}
     ${!FGM ? levelsPanel(it, d.levels, d.colours, d.all, d.create, d.edit) : ''}
     <h3>In stock</h3>${s.stock.length ? html`<table class="mini"><thead><tr><th>Roll / lot</th><th>Where</th><th>State</th><th class="r">Qty</th></tr></thead><tbody>${s.stock.map((r) => html`<tr><td>${r.label}</td><td>${r.location}</td><td>${chip(r.status.toLowerCase() === 'accepted' ? 'accepted' : r.status.toLowerCase() === 'hold' ? 'held' : 'rejected')}</td><td class="r">${qty(r.qty)}</td></tr>`)}</tbody></table>` : html`<p class="empty">None on hand.</p>`}
     <h3>Vendor prices</h3>${s.rates.length ? html`<table class="mini"><tbody>${s.rates.map((r) => html`<tr><td>${r.vendor}</td><td class="r">${money(r.rate)} / ${r.unit}${Number(r.min_qty) ? html` <small>from ${qty(r.min_qty)}</small>` : ''}</td><td>${r.status === 'approved' ? chip('approved') : chip(r.status)}</td></tr>`)}</tbody></table>` : html`<p class="empty">No vendor price on file.</p>`}
@@ -202,18 +224,15 @@ export async function typesView(): Promise<Raw> {
   if (!d.types.length && !d.manage) return denied('Material types', 'The kinds of material your business uses.', 'Your role cannot see material types.');
   const sel = d.types.find((t) => t.id === st.typ);
   const kinds = [...new Set(d.types.map((t) => t.kind))];
-  return html`${head('Material types', 'A type decides what must be recorded for every material in it, so fabric always has a width and a GSM.', d.manage ? html`<button class="primary" data-act="ty-new">New type</button>` : undefined)}
-  ${open.has('newtype') && d.manage ? html`<form class="card form" data-form="newtype"><h2>New material type</h2><div class="grid2"><label>Name<input id="ty-name" required placeholder="e.g. Lace" /></label><label>Short code<input id="ty-code" required placeholder="LACE" /></label>
-    <label>Group<select id="ty-kind">${md.KINDS.filter((k) => !['WIP', 'PROCESS'].includes(k)).map((k) => html`<option value="${k}">${KIND_LABEL[k]}</option>`)}</select></label>
-    <label>Tracking<select id="ty-track"><option value="LOT">By lot</option><option value="ROLL">By roll</option><option value="NONE">Not tracked</option></select></label><label>Code letters<input id="ty-prefix" maxlength="4" placeholder="LAC" /></label></div>
-    ${unitFields('ty-', d.units, null, false)}
-    <label>What must be recorded <small>(one per line: name | number or text | unit | required)</small><textarea id="ty-attrs" rows="4" placeholder="Width|number|mm|required&#10;Colour|text"></textarea></label><div class="row"><button class="primary" type="submit">Save type</button><button type="button" data-act="ty-new">Cancel</button></div></form>` : ''}
-  <section class="split"><div class="card"><h2>Types</h2>${kinds.map((k) => html`<h3>${KIND_LABEL[k]}</h3><table class="mini"><tbody>${d.types.filter((t) => t.kind === k).map((t) => html`<tr class="pick ${t.id === st.typ ? 'on' : ''}" data-act="ty-pick" data-id="${t.id}" tabindex="0"><td><b>${t.name}</b><br><small>${(t.attr_schema as md.AttrDef[]).map((a) => a.label).join(' · ') || 'nothing extra'}</small><br><small class="muted">${t.default_unit}${t.purchase_unit && t.purchase_unit !== t.default_unit ? ` · buy in ${t.purchase_unit}` : ''}${t.purchase_pack ? ` · packs of ${n6(t.purchase_pack)}` : ''}${t.alt_unit ? ` · also ${t.alt_unit}` : ''}</small></td><td class="r">${t.items} material${t.items === 1 ? '' : 's'}</td><td>${t.status === 'active' ? '' : chip('cancelled', 'switched off')}</td></tr>`)}</tbody></table>`)}</div>
-  <div class="card">${sel ? html`<h2>${sel.name} <span class="chip neutral">${sel.code}</span></h2><p class="sub">${KIND_LABEL[sel.kind]} · codes start ${sel.code_prefix}- · ${sel.items} material${sel.items === 1 ? '' : 's'}</p><p class="note">${unitsText(sel)}</p>
-    ${d.manage ? html`<form class="form" data-form="edittype"><label>Name<input id="et-name" value="${sel.name}" /></label><label>Tracking<select id="et-track">${opts([{ id: 'LOT', label: 'By lot' }, { id: 'ROLL', label: 'By roll' }, { id: 'NONE', label: 'Not tracked' }], sel.tracking)}</select></label>
-      ${unitFields('et-', d.units, sel, sel.items > 0)}
-      <label>What must be recorded <small>(name | number or text | unit | required)</small><textarea id="et-attrs" rows="5">${md.attrsToText(sel.attr_schema)}</textarea></label><p class="sub">New rules apply to new and edited materials; existing ones keep what they have.</p>
-      <div class="row"><button class="primary" type="submit">Save</button><button type="button" data-act="ty-toggle" data-id="${sel.status === 'active' ? 'inactive' : 'active'}">${sel.status === 'active' ? 'Switch off' : 'Switch back on'}</button></div></form>`
+  return html`${head('Material types', 'Just the kinds of material you use: knit fabric, lace, elastic… Everything else is set on each material.', d.manage ? html`<button class="primary" data-act="ty-new">New type</button>` : undefined)}
+  ${open.has('newtype') && d.manage ? html`<form class="card form" data-form="newtype"><h2>New material type</h2><div class="grid2"><label>Type name<input id="ty-name" required placeholder="e.g. Lace" /></label>
+    <label>Group<select id="ty-kind">${md.KINDS.filter((k) => !['WIP', 'PROCESS', 'FG'].includes(k)).map((k) => html`<option value="${k}">${KIND_LABEL[k]}</option>`)}</select></label></div>
+    <p class="sub">Units, GSM, width, pack and the rest are set on each material in the material master.</p><div class="row"><button class="primary" type="submit">Save type</button><button type="button" data-act="ty-new">Cancel</button></div></form>` : ''}
+  <section class="split"><div class="card"><h2>Types</h2>${kinds.map((k) => html`<h3>${KIND_LABEL[k]}</h3><table class="mini"><tbody>${d.types.filter((t) => t.kind === k).map((t) => html`<tr class="pick ${t.id === st.typ ? 'on' : ''}" data-act="ty-pick" data-id="${t.id}" tabindex="0"><td><b>${t.name}</b><br><small class="muted mono">${t.code}</small></td><td class="r">${t.items} material${t.items === 1 ? '' : 's'}</td><td>${t.status === 'active' ? '' : chip('cancelled', 'switched off')}</td></tr>`)}</tbody></table>`)}</div>
+  <div class="card">${sel ? html`<h2>${sel.name} <span class="chip neutral">${sel.code}</span></h2><p class="sub">${KIND_LABEL[sel.kind]} · material codes start ${sel.code_prefix}- · ${sel.items} material${sel.items === 1 ? '' : 's'}</p>
+    ${d.manage ? html`<form class="form" data-form="edittype"><label>Type name<input id="et-name" value="${sel.name}" /></label>
+      <div class="row"><button class="primary" type="submit">Save</button><button type="button" data-act="ty-toggle" data-id="${sel.status === 'active' ? 'inactive' : 'active'}">${sel.status === 'active' ? 'Make inactive' : 'Make active'}</button></div>
+      <p class="sub">A change by anyone but the owner goes to the owner for approval.</p></form>`
       : html`<ul>${(sel.attr_schema as md.AttrDef[]).map((a) => html`<li>${a.label} <small>${a.type}${a.unit ? ', ' + a.unit : ''}${a.required ? ', required' : ''}</small></li>`)}</ul>`}` : html`<p class="empty">Pick a type to see what it records.</p>`}
     <h3>Units</h3><table class="mini"><tbody>${d.units.map((u) => html`<tr><td>${u.code}</td><td>${u.name}</td><td class="r"><small>${u.precision} decimal place${u.precision === 1 ? '' : 's'}</small></td></tr>`)}</tbody></table>
     ${d.unit ? html`<form class="row" data-form="newunit"><input id="un-code" placeholder="Code, e.g. CONE" style="width:120px" required /><input id="un-name" placeholder="Name" required /><select id="un-prec"><option value="0">whole numbers</option><option value="3" selected>3 decimals</option></select><button type="submit">Add unit</button></form>` : ''}</div></section>`;
@@ -349,6 +368,7 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
         }
       }); return true;
     }
+    case 'mat-col-del': { capMat(); st.draft['mat-cols'] = (st.draft['mat-cols'] ?? '').split(',').filter((x) => x && x !== id).join(','); return done(); }
     case 'mat-tab': matTab = id as 'materials' | 'types'; return done();
     case 'mat-new': { toggle('newmat'); st.draft = {}; st.newType = ''; await R.render(); if (open.has('newmat')) document.getElementById('newmat-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return true; }
     case 'mat-pick': st.mat = st.mat === id ? '' : id; open.delete('editmat'); open.delete('matoff'); return done();
@@ -396,23 +416,31 @@ export async function onSubmit(form: string, f?: HTMLElement, ev?: SubmitEvent):
     }
     case 'lv-attach': await act('Now a colour of that material', (c) => lv.attachColour(c, { itemId: st.mat, baseId: val('lv-base'), colour: val('lv-colour') })); return true;
     case 'newmat': {
-      const nt = st.newType; const attrs: Record<string, string> = {};
-      f?.querySelectorAll('input[id^="na-"]').forEach((e) => { const i = e as HTMLInputElement; attrs[i.id.slice(3)] = i.value.trim(); });
-      const r = await act('Material saved as a draft. Send it for approval when ready', (c) => md.createMaterial(c, { ...readMatUnits('mu-'), typeId: nt, name: val('mat-name'), unit: val('mat-unit'), hsnCode: val('mat-hsn') || undefined, gstRate: val('mat-gst') || undefined, reorderLevel: val('mat-reorder') || undefined, description: val('mat-desc') || undefined, attributes: attrs }));
+      capMat(); const cols = (st.draft['mat-cols'] ?? '').split(',').filter(Boolean);
+      const r = await act(cols.length ? 'Material and its colours saved as drafts' : 'Material saved as a draft. Send it for approval when ready', async (c) => {
+        const m = await md.createMaterialFull(c, { typeId: val('mat-type'), name: val('mat-name'), purchaseUnit: val('mat-pu'), bomUnit: val('mat-bu'), purchaseFactor: (document.getElementById('mat-pf') as HTMLInputElement | null)?.value ?? null,
+          vendorName: val('mat-vn'), hsnCode: val('mat-hsn') || undefined, gstRate: val('mat-gst'), gsm: val('mat-gsm'), width: val('mat-width'), locationId: val('mat-wh') || null, purchasePack: val('mat-pack') });
+        if (cols.length) await lv.addColours(c, { itemId: m.id, colours: cols });
+        return m;
+      });
       if (r) { open.delete('newmat'); st.mat = r.id; st.draft = {}; st.newType = ''; await R.render(); } return true;
     }
     case 'editmat': {
       const attrs: Record<string, string> = {}; f?.querySelectorAll('input[id^="ea-"]').forEach((e) => { const i = e as HTMLInputElement; attrs[i.id.slice(3)] = i.value.trim(); });
       const v = await verOf('item', st.mat);
-      const r = await act('Saved', (c) => md.updateMaterial(c, { ...readMatUnits('emu-'), itemId: st.mat, expectedVersion: v, name: val('em-name'), hsnCode: val('em-hsn'), gstRate: val('em-gst'), reorderLevel: val('em-reorder'), description: val('em-desc'), attributes: attrs }));
+      void attrs;
+      const r = await act('Saved', (c) => md.updateMaterial(c, { itemId: st.mat, expectedVersion: v, name: val('em-name'), hsnCode: val('em-hsn'), gstRate: val('em-gst'), description: val('em-desc'),
+        purchaseUnit: val('em-pu'), purchaseFactor: val('em-pf') || null, vendorName: val('em-vn'), gsm: val('em-gsm'), width: val('em-width'), locationId: val('em-wh') || null, purchasePack: val('em-pack') || null }));
       if (r) { open.delete('editmat'); await R.render(); } return true;
     }
     case 'mat-off': { const v = await verOf('item', st.mat); const r = await act('Switched off', (c) => md.setMaterialActive(c, { itemId: st.mat, expectedVersion: v, active: false, reason: val('mat-reason') })); if (r) { open.delete('matoff'); await R.render(); } return true; }
     case 'newtype': {
-      const r = await act('Material type added', async (c) => md.createMaterialType(c, { ...readUnits('ty-'), code: val('ty-code'), name: val('ty-name'), kind: val('ty-kind'), defaultUnit: val('ty-unit'), tracking: val('ty-track'), prefix: val('ty-prefix') || undefined, attrs: md.parseAttrs((document.getElementById('ty-attrs') as HTMLTextAreaElement).value) }));
+      const name = val('ty-name'); const kind = val('ty-kind');
+      const code = name.toUpperCase().replace(/[^A-Z0-9]+/g, '').slice(0, 10) || 'TYPE';
+      const r = await act('Material type added', async (c) => md.createMaterialType(c, { code, name, kind, defaultUnit: kind === 'FABRIC' ? 'KG' : 'PC', tracking: kind === 'FABRIC' ? 'ROLL' : 'LOT', prefix: code.slice(0, 3), attrs: [] }));
       if (r) { open.delete('newtype'); st.typ = r.id; await R.render(); } return true;
     }
-    case 'edittype': await act('Saved', async (c) => md.updateMaterialType(c, { ...readUnits('et-'), defaultUnit: val('et-unit') || undefined, id: st.typ, name: val('et-name'), tracking: val('et-track'), attrs: md.parseAttrs((document.getElementById('et-attrs') as HTMLTextAreaElement).value) })); return true;
+    case 'edittype': await act('Saved', async (c) => md.updateMaterialType(c, { id: st.typ, name: val('et-name') })); return true;
     case 'newunit': { const r = await act('Unit added', (c) => admin.createUnit(c, { code: val('un-code').toUpperCase(), name: val('un-name'), precision: Number(val('un-prec')) })); if (r) await R.render(); return true; }
     case 'newparty': {
       const role = roleNow();
@@ -452,7 +480,9 @@ export async function onSubmit(form: string, f?: HTMLElement, ev?: SubmitEvent):
 
 export async function onChange(t: HTMLInputElement): Promise<boolean> {
   if (t.id === 'ns-same') { const b = document.getElementById('ns-box'); if (b) b.hidden = t.checked; return true; }
-  if (t.id === 'mat-type') { capture('form[data-form=newmat]'); st.newType = t.value; await R.render(); return true; }
+  if (t.id === 'mat-type') { capMat(); st.newType = t.value; await R.render(); return true; }
+  if (t.dataset.mat === 'u') { capMat(); await R.render(); return true; }
+  if (t.id === 'mat-col-add' && t.value) { capMat(); const now = (st.draft['mat-cols'] ?? '').split(',').filter(Boolean); if (!now.includes(t.value)) now.push(t.value); st.draft['mat-cols'] = now.join(','); await R.render(); return true; }
   if (t.id === 'mat-sf') { st.matStatus = t.value; await R.render(); return true; }
   if (t.id === 'p-sf') { st.stat[roleNow()] = t.value; await R.render(); return true; }
   if (t.id === 'p-tf') { st.vtype = t.value; await R.render(); return true; }

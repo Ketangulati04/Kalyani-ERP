@@ -105,7 +105,7 @@ export async function label(db: Db, table: 'item' | 'partner' | 'product_style' 
 const FIELD: Record<string, string> = { name: 'name', gstin: 'GSTIN', pan: 'PAN', city: 'city', state: 'state', phone: 'phone', email: 'email', paymentDays: 'payment days', notes: 'notes', bankAccount: 'bank account', vendorType: 'vendor type',
   description: 'description', hsnCode: 'HSN', gstRate: 'GST', reorderLevel: 'reorder level', attributes: 'details', purchaseFactor: 'conversion', altFactor: 'alternate conversion', purchasePack: 'pack', sizes: 'sizes', colours: 'colours', cups: 'cups',
   brandId: 'brand', categoryId: 'category', commodity: 'commodity', packing: 'packing', rate: 'rate', mrp: 'MRP', launchedOn: 'launch date', status: 'status', minStock: 'MSL', reorderQty: 'reorder qty', attrs: 'details', tracking: 'tracking', defaultUnit: 'BOM unit',
-  purchaseUnit: 'purchase unit', supplies: 'supplies', earlyPayDiscount: 'early payment discount', earlyPayDays: 'early payment days', shippingTerms: 'shipping terms', altUnit: 'alternate unit', active: 'on/off', lines: 'contents' };
+  purchaseUnit: 'purchase unit', supplies: 'supplies', vendorName: 'vendor technical name', locationId: 'default warehouse', gsm: 'GSM', width: 'width', earlyPayDiscount: 'early payment discount', earlyPayDays: 'early payment days', shippingTerms: 'shipping terms', altUnit: 'alternate unit', active: 'on/off', lines: 'contents' };
 /** "name, GSTIN, payment days" from the fields a change gives. */
 export const fieldsOf = (a: object) => Object.entries(a).filter(([k, v]) => FIELD[k] && v !== undefined).map(([k]) => FIELD[k]).join(', ') || 'details';
 

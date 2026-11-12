@@ -111,7 +111,7 @@ export async function listMaterialTypes(db: Db, userId: string) {
 /** Buying units of items, from their type: the purchase unit and how many stock units it holds, the pack, and the step (stock units in one pack). */
 export async function itemUnits(db: Db, itemIds: string[]) {
   const rows = (await db.query(
-    `SELECT i.id, i.code, i.stock_unit, t.purchase_unit, COALESCE(i.purchase_factor, t.purchase_factor)::float AS purchase_factor, t.alt_unit,
+    `SELECT i.id, i.code, i.stock_unit, COALESCE(i.purchase_unit, t.purchase_unit) AS purchase_unit, COALESCE(i.purchase_factor, t.purchase_factor)::float AS purchase_factor, t.alt_unit,
             COALESCE(i.alt_factor, t.alt_factor)::float AS alt_factor, COALESCE(i.purchase_pack, t.purchase_pack)::float AS purchase_pack
        FROM item i LEFT JOIN material_type t ON t.id=i.material_type_id WHERE i.id = ANY($1::uuid[])`, [itemIds])).rows;
   return new Map(rows.map((r) => {
@@ -176,6 +176,39 @@ function materialUnits(t: Record<string, any>, attrs: Record<string, unknown>, i
   return { purchaseFactor, src, altFactor, purchasePack };
 }
 
+/** The material master in one go: type, name, purchase and BOM units (and how many BOM units in one purchase unit), the vendor's
+ *  technical name, HSN and GST, GSM and width, default warehouse and purchase pack. Colours are added after, as colour materials of this one. */
+export type MaterialInput = { typeId: string; name: string; bomUnit: string; purchaseUnit?: string | null; purchaseFactor?: string | number | null; vendorName?: string; hsnCode?: string; gstRate?: string;
+  gsm?: string | number | null; width?: string | number | null; locationId?: string | null; purchasePack?: string | number | null; description?: string };
+export async function createMaterialFull(ctx: Ctx, i: MaterialInput) {
+  await assertCan(ctx.db, ctx.actor.id, 'item.create', ANY);
+  const t = (await ctx.db.query('SELECT * FROM material_type WHERE id=$1', [i.typeId])).rows[0];
+  if (!t) throw notFound('Material type'); if (t.status !== 'active') throw invalidState(`Material type ${t.name} is switched off`);
+  const name = (i.name ?? '').trim(); if (!name) throw badRequest('Give the material a name');
+  if ((await ctx.db.query('SELECT 1 FROM item WHERE lower(name)=lower($1) AND material_type_id=$2', [name, t.id])).rowCount) throw badRequest(`A ${t.name} called "${name}" already exists`);
+  const unitOk = async (u: string | null | undefined, what: string) => { if (!u) throw badRequest(`Pick the ${what}`); if (!(await ctx.db.query('SELECT 1 FROM unit WHERE code=$1', [u])).rowCount) throw badRequest(`${what}: unknown unit ${u}`); return u; };
+  const bom = await unitOk(i.bomUnit, 'BOM unit'); const pu = i.purchaseUnit ? await unitOk(i.purchaseUnit, 'purchase unit') : bom;
+  if (i.hsnCode && !/^\d{4,8}$/.test(i.hsnCode)) throw badRequest('HSN code is 4–8 digits');
+  if (i.gstRate !== undefined && i.gstRate !== '' && !(Number(i.gstRate) >= 0 && Number(i.gstRate) <= 40)) throw badRequest('GST rate must be between 0 and 40');
+  const pos = (v: unknown, what: string) => { if (v == null || String(v).trim() === '') return null; const n = Number(v); if (!(n > 0 && n < 1e9)) throw badRequest(`${what}: a number above zero`); return n; };
+  const gsm = pos(i.gsm, 'GSM'), width = pos(i.width, 'Width (cm)'), pack = pos(i.purchasePack, 'Purchase in pack of');
+  const attrs: Record<string, unknown> = {}; if (gsm != null) attrs.gsm = gsm; if (width != null) attrs.width = width;
+  let factor: number | null = null; let src: string | null = null;
+  if (pu !== bom) {
+    factor = pos(i.purchaseFactor, `${bom} in one ${pu}`);
+    if (factor != null) src = 'typed';
+    else { const auto = fabricFactor(bom, pu, attrs); if (auto == null) throw badRequest(`Say how many ${bom} are in one ${pu}${(bom === 'M' && pu === 'KG') || (bom === 'KG' && pu === 'M') ? ', or give the GSM and width to work it out' : ''}`); factor = auto; src = 'auto'; }
+  }
+  if (i.locationId && !(await ctx.db.query(`SELECT 1 FROM location WHERE id=$1 AND level='WAREHOUSE' AND status='active'`, [i.locationId])).rowCount) throw badRequest('Pick an active warehouse');
+  const code = await nextCode(ctx.db, 'item', t.code_prefix);
+  const r = (await ctx.db.query(
+    `INSERT INTO item(code,name,kind,stock_unit,tracking,attributes,material_type_id,description,hsn_code,gst_rate,created_by,purchase_unit,purchase_factor,purchase_factor_src,purchase_pack,vendor_name,default_location_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
+    [code, name, t.kind, bom, t.tracking, JSON.stringify(attrs), t.id, i.description?.trim() || null, i.hsnCode || null, i.gstRate ? i.gstRate : null, ctx.actor.id, pu === bom ? null : pu, factor, src, pack, i.vendorName?.trim() || null, i.locationId || null])).rows[0];
+  await audit(ctx, { action: 'item.create', entityType: 'item', entityId: r.id, after: { code, name, bom, purchase: pu, factor, vendorName: i.vendorName ?? null } });
+  return r;
+}
+
 export async function createMaterial(ctx: Ctx, i: NewMaterial) {
   await assertCan(ctx.db, ctx.actor.id, 'item.create', ANY);
   const t = (await ctx.db.query('SELECT * FROM material_type WHERE id=$1', [i.typeId])).rows[0];
@@ -200,7 +233,8 @@ export async function createMaterial(ctx: Ctx, i: NewMaterial) {
   return r.rows[0];
 }
 
-async function updateMaterialNow(ctx: Ctx, i: MaterialUnits & { itemId: string; expectedVersion: number; name?: string; description?: string; hsnCode?: string; gstRate?: string; reorderLevel?: string; attributes?: Record<string, unknown>; typeId?: string }) {
+export type MaterialEdit = { purchaseUnit?: string | null; vendorName?: string | null; locationId?: string | null; gsm?: string | number | null; width?: string | number | null };
+async function updateMaterialNow(ctx: Ctx, i: MaterialUnits & MaterialEdit & { itemId: string; expectedVersion: number; name?: string; description?: string; hsnCode?: string; gstRate?: string; reorderLevel?: string; attributes?: Record<string, unknown>; typeId?: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'item.edit', ANY);
   const it = (await ctx.db.query('SELECT * FROM item WHERE id=$1 FOR UPDATE', [i.itemId])).rows[0];
   if (!it) throw notFound('Material');
@@ -218,10 +252,27 @@ async function updateMaterialNow(ctx: Ctx, i: MaterialUnits & { itemId: string; 
   }
   const t = typeId ? (await ctx.db.query('SELECT * FROM material_type WHERE id=$1', [typeId])).rows[0] : null;
   const attrs = i.attributes ? checkAttrs(t?.attr_schema ?? [], i.attributes) : it.attributes;
-  const u = t ? materialUnits(t, attrs, i, it) : { purchaseFactor: it.purchase_factor, src: it.purchase_factor_src, altFactor: it.alt_factor, purchasePack: it.purchase_pack };
+  // GSM and width live in the material's details
+  const pos = (v: unknown, what: string) => { if (v == null || String(v).trim() === '') return null; const n = Number(v); if (!(n > 0 && n < 1e9)) throw badRequest(`${what}: a number above zero`); return n; };
+  const a2: Record<string, unknown> = { ...(attrs as Record<string, unknown>) };
+  if (i.gsm !== undefined) { const g = pos(i.gsm, 'GSM'); if (g == null) delete a2.gsm; else a2.gsm = g; }
+  if (i.width !== undefined) { const w = pos(i.width, 'Width (cm)'); if (w == null) delete a2.width; else a2.width = w; }
+  let u = t && i.purchaseUnit === undefined ? materialUnits(t, a2, i, it) : { purchaseFactor: it.purchase_factor, src: it.purchase_factor_src, altFactor: it.alt_factor, purchasePack: it.purchase_pack };
+  let pu = it.purchase_unit as string | null;
+  if (i.purchaseUnit !== undefined) {
+    pu = i.purchaseUnit && i.purchaseUnit !== it.stock_unit ? i.purchaseUnit : null;
+    if (pu && !(await ctx.db.query('SELECT 1 FROM unit WHERE code=$1', [pu])).rowCount) throw badRequest(`Unknown unit ${pu}`);
+    let factor: number | null = null, src: string | null = null;
+    if (pu) { factor = pos(i.purchaseFactor, `${it.stock_unit} in one ${pu}`); src = factor != null ? 'typed' : null;
+      if (factor == null) { const auto = fabricFactor(it.stock_unit, pu, a2); if (auto == null) throw badRequest(`Say how many ${it.stock_unit} are in one ${pu}`); factor = auto; src = 'auto'; } }
+    u = { purchaseFactor: factor == null ? null : String(factor), src, altFactor: it.alt_factor, purchasePack: i.purchasePack === undefined ? it.purchase_pack : (pos(i.purchasePack, 'Purchase in pack of') == null ? null : String(pos(i.purchasePack, 'Purchase in pack of'))) };
+  }
+  if (i.locationId && !(await ctx.db.query(`SELECT 1 FROM location WHERE id=$1 AND level='WAREHOUSE'`, [i.locationId])).rowCount) throw badRequest('Pick a warehouse');
   const r = await ctx.db.query(
-    `UPDATE item SET name=$2, description=$3, hsn_code=$4, gst_rate=$5, reorder_level=$6, attributes=$7, material_type_id=$8, purchase_factor=$9, purchase_factor_src=$10, alt_factor=$11, purchase_pack=$12, version=version+1 WHERE id=$1 RETURNING *`,
-    [i.itemId, i.name?.trim() || it.name, i.description ?? it.description, i.hsnCode ?? it.hsn_code, i.gstRate === undefined ? it.gst_rate : (i.gstRate || null), i.reorderLevel === undefined ? it.reorder_level : (i.reorderLevel || null), JSON.stringify(attrs), typeId, u.purchaseFactor, u.src, u.altFactor, u.purchasePack]);
+    `UPDATE item SET name=$2, description=$3, hsn_code=$4, gst_rate=$5, reorder_level=$6, attributes=$7, material_type_id=$8, purchase_factor=$9, purchase_factor_src=$10, alt_factor=$11, purchase_pack=$12,
+            purchase_unit=$13, vendor_name=$14, default_location_id=$15, version=version+1 WHERE id=$1 RETURNING *`,
+    [i.itemId, i.name?.trim() || it.name, i.description ?? it.description, i.hsnCode ?? it.hsn_code, i.gstRate === undefined ? it.gst_rate : (i.gstRate || null), i.reorderLevel === undefined ? it.reorder_level : (i.reorderLevel || null), JSON.stringify(a2), typeId, u.purchaseFactor, u.src, u.altFactor, u.purchasePack,
+     pu, i.vendorName === undefined ? it.vendor_name : (i.vendorName?.trim() || null), i.locationId === undefined ? it.default_location_id : (i.locationId || null)]);
   await audit(ctx, { action: 'item.update', entityType: 'item', entityId: i.itemId, before: it, after: r.rows[0] });
   return r.rows[0];
 }
@@ -622,7 +673,7 @@ export async function importParties(ctx: Ctx, csv: string, dryRun = false, scope
 // ── owner approval: these master commands wait for the owner (see core/governance.ts) ──
 export const createMaterialType = govern('mtype.create', createMaterialTypeNow, async (ctx: Ctx, i: TypeUnits & { code: string; name: string; kind: string; defaultUnit: string; tracking?: string; prefix?: string; attrs?: AttrDef[] }): Promise<Meta> => ({ entityType: 'material_type', summary: `New material type ${i.code?.toUpperCase()} · ${i.name}` }));
 export const updateMaterialType = govern('mtype.update', updateMaterialTypeNow, async (ctx: Ctx, i: TypeUnits & { id: string; name?: string; attrs?: AttrDef[]; status?: 'active' | 'inactive'; tracking?: string; defaultUnit?: string }): Promise<Meta> => ({ entityType: 'material_type', entityId: i.id, summary: `Change material type ${await label(ctx.db, 'material_type', i.id)}: ${fieldsOf(i)}` }));
-export const updateMaterial = govern('item.update', updateMaterialNow, async (ctx: Ctx, i: MaterialUnits & { itemId: string; expectedVersion: number; name?: string; description?: string; hsnCode?: string; gstRate?: string; reorderLevel?: string; attributes?: Record<string, unknown>; typeId?: string }): Promise<Meta> => ({ entityType: 'item', entityId: i.itemId, summary: `Change material ${await label(ctx.db, 'item', i.itemId)}: ${fieldsOf(i)}`, when: (await ctx.db.query('SELECT status FROM item WHERE id=$1', [i.itemId])).rows[0]?.status !== 'draft' }));
+export const updateMaterial = govern('item.update', updateMaterialNow, async (ctx: Ctx, i: MaterialUnits & MaterialEdit & { itemId: string; expectedVersion: number; name?: string; description?: string; hsnCode?: string; gstRate?: string; reorderLevel?: string; attributes?: Record<string, unknown>; typeId?: string }): Promise<Meta> => ({ entityType: 'item', entityId: i.itemId, summary: `Change material ${await label(ctx.db, 'item', i.itemId)}: ${fieldsOf(i)}`, when: (await ctx.db.query('SELECT status FROM item WHERE id=$1', [i.itemId])).rows[0]?.status !== 'draft' }));
 export const setMaterialActive = govern('item.active', setMaterialActiveNow, async (ctx: Ctx, i: { itemId: string; expectedVersion: number; active: boolean; reason?: string }): Promise<Meta> => ({ entityType: 'item', entityId: i.itemId, summary: `${i.active ? 'Switch back on' : 'Switch off'} material ${await label(ctx.db, 'item', i.itemId)}${i.reason ? ': ' + i.reason : ''}` }));
 export const updateParty = govern('party.update', updatePartyNow, async (ctx: Ctx, i: PartnerProfile & { partnerId: string; expectedVersion: number; vendorType?: VendorType }): Promise<Meta> => ({ entityType: 'partner', entityId: i.partnerId, summary: `Change vendor ${await label(ctx.db, 'partner', i.partnerId)}: ${fieldsOf(i)}`, when: (await ctx.db.query('SELECT status FROM partner WHERE id=$1', [i.partnerId])).rows[0]?.status !== 'draft' }));
 export const addContact = govern('party.contact.add', addContactNow, async (ctx: Ctx, i: { partnerId: string; name: string; role?: string; phone?: string; email?: string; primary?: boolean }): Promise<Meta> => ({ entityType: 'partner', entityId: i.partnerId, summary: `Add contact ${i.name} to ${await label(ctx.db, 'partner', i.partnerId)}`, when: (await ctx.db.query('SELECT status FROM partner WHERE id=$1', [i.partnerId])).rows[0]?.status !== 'draft' }));
