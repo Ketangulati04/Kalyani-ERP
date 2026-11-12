@@ -24,6 +24,7 @@ import * as PF from './po-form.js';
 import * as MX from './views-masters.js';
 import * as CT from './views-catalog.js';
 import * as RT from './views-rates.js';
+import * as JR from './views-jobrates.js';
 import * as AP from './views-approvals.js';
 import * as WH from './views-warehouses.js';
 import * as SM from './views-stock.js';
@@ -54,7 +55,11 @@ const GROUPS: { title: string; key: 'vendor' | 'approve' | 'stock' | 'sampling' 
     { id: 'escalations', label: 'Urgent approvals', hint: 'Escalate and follow' } ] },
   { title: 'Approvals', key: 'approve', items: [
     { id: 'fgapprovals', label: 'FG master', hint: 'Finished goods master changes' },
-    { id: 'bomapprovals', label: 'BOM approvals', hint: 'New and edited BOMs' } ] },
+    { id: 'bomapprovals', label: 'BOM approvals', hint: 'New and edited BOMs' },
+    { id: 'fgrateapprovals', label: 'FG rate approval', hint: 'WSP and MRP changes' },
+    { id: 'purchaserateapprovals', label: 'Purchase rate approval', hint: 'Vendor material prices' },
+    { id: 'jobrateapprovals', label: 'Sub-contracting rate approval', hint: 'Stitching, cutting, dyeing rates' },
+    { id: 'approvals', label: 'Other masters', hint: 'Materials, vendors, warehouses' } ] },
   { title: 'Stock management', key: 'stock', items: [
     { id: 'mslfg', label: 'Finished goods MSL', hint: 'Minimum stock of each article and SKU' },
     { id: 'msltype', label: 'Material type MSL', hint: 'Minimum stock of a whole material type' },
@@ -70,12 +75,12 @@ const GROUPS: { title: string; key: 'vendor' | 'approve' | 'stock' | 'sampling' 
     { id: 'costing', label: 'Costing', hint: 'BOM cost, expenses and margins' },
     { id: 'vendors', label: 'Vendors', hint: 'Who you buy from' },
     { id: 'rates', label: 'Vendor rates', hint: 'Purchase and job-work prices' },
+    { id: 'jobrates', label: 'Sub-contracting rates', hint: 'Stitching, dyeing, cutting' },
     { id: 'finished', label: 'Finished goods', hint: 'Articles: colours, sizes, prices, barcodes' },
     { id: 'brands', label: 'Brands', hint: 'Kalyani, Maashie and others' },
     { id: 'categories', label: 'Categories', hint: 'Bra, brief, vest… with HSN' },
     { id: 'colours', label: 'Colours', hint: 'Colour codes for articles' },
-    { id: 'materials', label: 'Materials and types', hint: 'Everything bought or made for production' },
-    { id: 'approvals', label: 'Other master approvals', hint: 'Materials, vendors, rates, warehouses' } ] },
+    { id: 'materials', label: 'Materials and types', hint: 'Everything bought or made for production' } ] },
   { title: 'Products', key: 'products', items: [
     { id: 'products', label: 'BOM & packs', hint: 'What each piece is made of, final boxes' },
     { id: 'skubarcodes', label: 'SKU and barcodes', hint: 'Piece, box and pack barcodes' } ] },
@@ -299,7 +304,7 @@ const ICONS: Record<string, string> = {
   employees: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M20 21v-2a4 4 0 0 0-3-4 M17 3a4 4 0 0 1 0 8', attendance: 'M12 8v5l3 2 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
   leave: 'M3 5h18v16H3z M3 10h18 M8 3v4 M16 3v4', payroll: 'M3 5h17v15H3z M3 5V3h14 M15 10h7v6h-7z', users: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
   owner: 'M3 3h18v6H3z M3 13h8v8H3z M15 13h6v8h-6z', escalations: 'M12 2 2 20h20z M12 9v5 M12 17h.01', crm: 'M16 11a4 4 0 1 0-8 0 M4 21a8 8 0 0 1 16 0', quotes: 'M6 3h9l4 4v14H6z M9 12h7 M9 16h7', materials: 'M4 7l8-4 8 4-8 4z M4 12l8 4 8-4 M4 17l8 4 8-4', mtypes: 'M3 6h18 M3 12h12 M3 18h8', vendors: 'M3 21V8l9-5 9 5v13 M9 21v-6h6v6', clients: 'M17 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2 M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M21 21v-2a4 4 0 0 0-3-3.9', aimodels: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z',  sales: 'M3 17l5-5 4 4 8-9 M15 7h5v5', barcodes: 'M4 5v14 M7 5v14 M11 5v14 M14 5v14 M18 5v14 M21 5v14', reports: 'M4 20V10 M10 20V4 M16 20v-7 M22 20H2',
-  mslfg: 'M20 12 12 20 4 12V4h8z M8 8h.01', msltype: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z', costing: 'M12 2v20 M17 6H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6', bomapprovals: 'M9 12l2 2 4-4 M6 3h9l4 4v14H6z', skubarcodes: 'M4 5v14 M7 5v14 M11 5v14 M14 5v14 M18 5v14 M21 5v14', fabricsamples: 'M4 4h16v16H4z M4 9h16 M9 4v16', productsamples: 'M8 3l4 3 4-3 4 4-3 3v11H7V10L4 7z', msl: 'M4 20h16 M4 20V10 M10 20V4 M16 20v-7 M3 14h18', storage: 'M4 4h16v16H4z M4 10h16 M4 15h16 M12 4v16', warehouses: 'M3 21V9l9-6 9 6v12 M7 21v-8h10v8 M7 17h10', approvals: 'M9 12l2 2 4-4 M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z', fgapprovals: 'M20 12 12 20 4 12V4h8z M8 8h.01', rates: 'M4 19V5 M4 19h16 M8 15l3-4 3 2 5-6', vorders: 'M6 3h9l4 4v14H6z M9 12h7 M9 16h7', vmaterials: 'M4 7l8-4 8 4-8 4z M4 12l8 4 8-4 M4 17l8 4 8-4', vcourier: 'M3 7h11v10H3z M14 10h4l3 3v4h-7 M7 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4 M17 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4', vchat: 'M4 5h16v11H8l-4 4z', vinbox: 'M3 12h5l2 3h4l2-3h5 M5 5h14l2 7v7H3v-7z', finished: 'M20 12 12 20 4 12V4h8z M8 8h.01', brands: 'M12 2l3 7h7l-5.5 4.5 2 7.5-6.5-4.5-6.5 4.5 2-7.5L2 9h7z', categories: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z', colours: 'M12 3a9 9 0 1 0 0 18c1 0 2-1 2-2s-1-2 0-3 3 0 4-1 3-3 3-5c0-4-4-7-9-7z M7.5 11h.01 M10.5 7.5h.01 M15 7.5h.01',
+  mslfg: 'M20 12 12 20 4 12V4h8z M8 8h.01', msltype: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z', costing: 'M12 2v20 M17 6H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6', bomapprovals: 'M9 12l2 2 4-4 M6 3h9l4 4v14H6z', skubarcodes: 'M4 5v14 M7 5v14 M11 5v14 M14 5v14 M18 5v14 M21 5v14', fabricsamples: 'M4 4h16v16H4z M4 9h16 M9 4v16', productsamples: 'M8 3l4 3 4-3 4 4-3 3v11H7V10L4 7z', msl: 'M4 20h16 M4 20V10 M10 20V4 M16 20v-7 M3 14h18', storage: 'M4 4h16v16H4z M4 10h16 M4 15h16 M12 4v16', warehouses: 'M3 21V9l9-6 9 6v12 M7 21v-8h10v8 M7 17h10', approvals: 'M9 12l2 2 4-4 M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z', fgapprovals: 'M20 12 12 20 4 12V4h8z M8 8h.01', fgrateapprovals: 'M12 2v20 M17 6H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6', purchaserateapprovals: 'M4 19V5 M4 19h16 M8 15l3-4 3 2 5-6', jobrateapprovals: 'M6 6l12 12 M6 18 18 6 M4 4h4v4H4z M16 16h4v4h-4z', jobrates: 'M6 6l12 12 M6 18 18 6 M4 4h4v4H4z M16 16h4v4h-4z', rates: 'M4 19V5 M4 19h16 M8 15l3-4 3 2 5-6', vorders: 'M6 3h9l4 4v14H6z M9 12h7 M9 16h7', vmaterials: 'M4 7l8-4 8 4-8 4z M4 12l8 4 8-4 M4 17l8 4 8-4', vcourier: 'M3 7h11v10H3z M14 10h4l3 3v4h-7 M7 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4 M17 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4', vchat: 'M4 5h16v11H8l-4 4z', vinbox: 'M3 12h5l2 3h4l2-3h5 M5 5h14l2 7v7H3v-7z', finished: 'M20 12 12 20 4 12V4h8z M8 8h.01', brands: 'M12 2l3 7h7l-5.5 4.5 2 7.5-6.5-4.5-6.5 4.5 2-7.5L2 9h7z', categories: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z', colours: 'M12 3a9 9 0 1 0 0 18c1 0 2-1 2-2s-1-2 0-3 3 0 4-1 3-3 3-5c0-4-4-7-9-7z M7.5 11h.01 M10.5 7.5h.01 M15 7.5h.01',
   roles: 'm12 2 9 4v6c0 5-9 10-9 10S3 17 3 12V6z', signins: 'M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2 M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2' };
 const icon = (id: string) => raw(`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[id] ?? ICONS.overview}"/></svg>`);
 const initials = (n: string) => n.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
@@ -311,7 +316,7 @@ const DEMO_NOTE = 'Demo data lives only in this browser. Every account uses the 
 
 function shell(content: Raw): string {
   const me = PEOPLE[S.user] ?? { name: S.user, role: '' };
-  const items = (g: (typeof GROUPS)[number]) => g.items.filter((n) => (g.key === 'control' ? (n.id === 'owner' ? vis.owner : vis.esc) : g.key === 'approve' ? (n.id === 'bomapprovals' ? vis.prod : true) : g.key === 'masters' ? (n.id === 'vendors' || n.id === 'rates' ? vis.ven : n.id === 'finished' ? vis.prod : n.id === 'approvals' || n.id === 'warehouses' ? true : n.id === 'costing' ? vis.cost : vis.mat) : g.key === 'ops' ? (n.id === 'vinbox' ? vis.vinbox : true) : g.key === 'admin' ? (n.id === 'aimodels' ? vis.ai : n.id === 'roles' || (n.id === 'audit' ? vis.audit : vis.users)) : true));
+  const items = (g: (typeof GROUPS)[number]) => g.items.filter((n) => (g.key === 'control' ? (n.id === 'owner' ? vis.owner : vis.esc) : g.key === 'approve' ? (n.id === 'bomapprovals' ? vis.prod : n.id === 'purchaserateapprovals' || n.id === 'jobrateapprovals' ? vis.ven : true) : g.key === 'masters' ? (n.id === 'vendors' || n.id === 'rates' || n.id === 'jobrates' ? vis.ven : n.id === 'finished' ? vis.prod : n.id === 'approvals' || n.id === 'warehouses' ? true : n.id === 'costing' ? vis.cost : vis.mat) : g.key === 'ops' ? (n.id === 'vinbox' ? vis.vinbox : true) : g.key === 'admin' ? (n.id === 'aimodels' ? vis.ai : n.id === 'roles' || (n.id === 'audit' ? vis.audit : vis.users)) : true));
   return html`
   <aside class="sidebar">
     <div class="brand"><img class="brand-logo" src="kalyani-logo.png" alt="Kalyani" /><span class="erp-label">Operations ERP · demo</span></div>
@@ -397,7 +402,7 @@ async function computeVis() {
 const VIEWS: Record<View, () => Promise<Raw>> = {
   overview, po: poView, receiving: receivingView, quality: qualityView, stock: stockView, audit: auditView,
   employees: H.employeesView, attendance: H.attendanceView, leave: H.leaveView, payroll: H.payrollView,
-  owner: O.ownerView, escalations: O.escalationsView, reports: P.reportsView, barcodes: B.barcodesView, materials: MX.materialsView, mtypes: MX.typesView, vendors: MX.vendorsView, rates: RT.ratesView, approvals: AP.approvalsView, fgapprovals: AP.fgApprovalsView, bomapprovals: AP.bomApprovalsView, warehouses: WH.warehousesView, msl: SM.mslView, fabricsamples: SP.fabricSamplesView, productsamples: SP.productSamplesView, msltype: SM.mslTypeView, mslfg: SM.mslFgView, storage: SM.storageView, vorders: VP.ordersView, vmaterials: VP.materialsView, vcourier: VP.courierView, vchat: VP.chatView, vinbox: VP.inboxView, finished: CT.finishedView, brands: CT.brandsView, categories: CT.categoriesView, colours: CT.coloursView, work: WK.workView, products: BM.productsView, skubarcodes: SB.skuBarcodesView, costing: CS.costingView, planning: PN.planningView, aimodels: AI.aiView, users: A.usersView, roles: A.rolesView, signins: A.signinsView, account: A.accountView,
+  owner: O.ownerView, escalations: O.escalationsView, reports: P.reportsView, barcodes: B.barcodesView, materials: MX.materialsView, mtypes: MX.typesView, vendors: MX.vendorsView, rates: RT.ratesView, jobrates: JR.jobRatesView, fgrateapprovals: AP.fgRateApprovalsView, purchaserateapprovals: AP.purchaseRateApprovalsView, jobrateapprovals: AP.jobRateApprovalsView, approvals: AP.approvalsView, fgapprovals: AP.fgApprovalsView, bomapprovals: AP.bomApprovalsView, warehouses: WH.warehousesView, msl: SM.mslView, fabricsamples: SP.fabricSamplesView, productsamples: SP.productSamplesView, msltype: SM.mslTypeView, mslfg: SM.mslFgView, storage: SM.storageView, vorders: VP.ordersView, vmaterials: VP.materialsView, vcourier: VP.courierView, vchat: VP.chatView, vinbox: VP.inboxView, finished: CT.finishedView, brands: CT.brandsView, categories: CT.categoriesView, colours: CT.coloursView, work: WK.workView, products: BM.productsView, skubarcodes: SB.skuBarcodesView, costing: CS.costingView, planning: PN.planningView, aimodels: AI.aiView, users: A.usersView, roles: A.rolesView, signins: A.signinsView, account: A.accountView,
 };
 
 let queued = false;
@@ -477,6 +482,7 @@ document.addEventListener('click', async (ev) => {
   if (await SM.onClick(t)) return;
   if (await WH.onClick(t)) return;
   if (await RT.onClick(t)) return;
+  if (await JR.onClick(t)) return;
   if (await VP.onClick(t)) return;
   if (await BM.onClick(t)) return;
   if (await BK.onClick(t)) return;
@@ -541,6 +547,7 @@ document.addEventListener('submit', async (ev) => {
   if (await SM.onSubmit(f.dataset.form!)) return;
   if (await SP.onSubmit(f.dataset.form!, f)) return;
   if (await RT.onSubmit(f.dataset.form!)) return;
+  if (await JR.onSubmit(f.dataset.form!)) return;
   if (await VP.onSubmit(f.dataset.form!, f)) return;
   if (await AI.onSubmit(f.dataset.form!, f)) return;
   switch (f.dataset.form) {
@@ -579,6 +586,7 @@ document.addEventListener('change', async (ev) => {
   if (await CS.onChange(t as HTMLInputElement)) return;
   if (await VP.onChange(t)) return;
   if (await RT.onChange(t)) return;
+  if (await JR.onChange(t)) return;
   if (await BM.onChange(t)) return;
   if (await BK.onChange(t)) return;
   if (await PN.onChange(t)) return;
@@ -593,6 +601,7 @@ document.addEventListener('input', async (ev) => {
   if (await MX.onInput(t)) return;
   if (await CT.onInput(t)) return;
   if (await RT.onInput(t)) return;
+  if (await JR.onInput(t)) return;
   if (await SM.onInput(t)) return;
   if (await SP.onInput(t)) return;
   if (await SB.onInput(t as HTMLInputElement)) return;

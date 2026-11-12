@@ -46,16 +46,16 @@ export async function listRates(db: Db, userId: string, f: RateFilter = {}) {
   const q = f.q?.trim() ? `%${f.q.trim().toLowerCase()}%` : null;
   return (await db.query(
     `SELECT r.id, r.kind, r.process, r.rate::text, r.unit, r.min_qty::text, r.effective_from::text, r.effective_to::text, r.status, r.quote_ref, r.note, r.proposed_by, r.proposed_at,
-            p.id AS partner_id, p.code AS vendor_code, p.name AS vendor, i.id AS item_id, i.code AS item_code, i.name AS item_name, i.colour_code,
+            p.id AS partner_id, p.code AS vendor_code, p.name AS vendor, i.id AS item_id, COALESCE(i.code, ps.code) AS item_code, COALESCE(i.name, ps.name) AS item_name, i.colour_code, r.style_id, ps.brand_id, ps.category_id, r.reject_reason,
             i.parent_id AS base_id, pi.code AS base_code, pi.name AS base_name, (SELECT count(*) FROM item c WHERE c.parent_id=i.id AND c.colour_code IS NOT NULL)::int AS n_colours,
             pu.display_name AS proposer, au.display_name AS approver,
             (r.status IN ('approved','superseded') AND r.effective_from <= $1::date AND (r.effective_to IS NULL OR r.effective_to >= $1::date)) AS in_force,
             COALESCE((SELECT json_agg(json_build_object('id', d.id, 'file', d.file_name, 'mime', d.mime, 'bytes', d.size_bytes) ORDER BY d.uploaded_at) FROM rate_document d WHERE d.rate_id=r.id), '[]') AS docs
-       FROM rate r JOIN partner p ON p.id=r.partner_id JOIN item i ON i.id=r.item_id LEFT JOIN item pi ON pi.id=i.parent_id
+       FROM rate r JOIN partner p ON p.id=r.partner_id LEFT JOIN item i ON i.id=r.item_id LEFT JOIN product_style ps ON ps.id=r.style_id LEFT JOIN item pi ON pi.id=i.parent_id
        LEFT JOIN app_user pu ON pu.id=r.proposed_by LEFT JOIN app_user au ON au.id=r.approved_by
       WHERE ($2::text IS NULL OR r.kind=$2) AND ($3::uuid IS NULL OR r.partner_id=$3) AND ($4::uuid IS NULL OR r.item_id=$4 OR i.parent_id=$4)
         AND ($5::text IS NULL OR r.status=$5 OR ($5='in_force' AND r.status IN ('approved','superseded') AND r.effective_from <= $1::date AND (r.effective_to IS NULL OR r.effective_to >= $1::date)))
-        AND ($6::text IS NULL OR lower(i.code) LIKE $6 OR lower(i.name) LIKE $6 OR lower(p.name) LIKE $6 OR lower(COALESCE(r.process,'')) LIKE $6)
-      ORDER BY p.name, i.code, r.kind, r.process NULLS FIRST, r.effective_from DESC`,
+        AND ($6::text IS NULL OR lower(COALESCE(i.code, ps.code)) LIKE $6 OR lower(COALESCE(i.name, ps.name)) LIKE $6 OR lower(p.name) LIKE $6 OR lower(COALESCE(r.process,'')) LIKE $6)
+      ORDER BY p.name, COALESCE(i.code, ps.code), r.kind, r.process NULLS FIRST, r.effective_from DESC`,
     [on, f.kind ?? null, f.partnerId || null, f.itemId || null, f.status || null, q])).rows;
 }
