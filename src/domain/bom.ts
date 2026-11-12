@@ -17,7 +17,7 @@ export type Section = (typeof SECTIONS)[number];
 export type Colour = { code: string; name: string };
 export const STAGES = ['CUTTING', 'STITCHING', 'PACKING'] as const;
 export type Stage = (typeof STAGES)[number];
-export const STAGE_LABEL: Record<Stage, string> = { CUTTING: 'Cutting · fabric BOM', STITCHING: 'Stitching · material BOM', PACKING: 'Packing · packing BOM' };
+export const STAGE_LABEL: Record<Stage, string> = { CUTTING: 'Fabric BOM', STITCHING: 'Accessories BOM', PACKING: 'Packing BOM' };
 /** Where a material is used when the stage is not given: fabric is cut, packing goes in packing, the rest is stitched in. */
 export const stageOf = (kind: string): Stage => (kind === 'FABRIC' ? 'CUTTING' : kind === 'PACKING' ? 'PACKING' : 'STITCHING');
 const sectionOf = (kind: string): Section => ((SECTIONS as readonly string[]).includes(kind) ? kind as Section : 'TRIM');
