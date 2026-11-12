@@ -6,7 +6,7 @@ import { can } from '../src/core/permissions.js';
 
 const ANY = { anySite: true } as const;
 type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-const st = { tab: 'skus' as 'skus' | 'packs', q: '', article: '', brand: '', cat: '', missing: false };
+const st = { tab: 'skus' as 'skus' | 'packs', q: '', article: '', brand: '', cat: '' };
 
 export async function skuBarcodesView(): Promise<Raw> {
   const d = await read(async (db) => ({ ...(await cat.barcodeList(db, uid())), edit: await can(db, uid(), 'article.edit', ANY), packEdit: await can(db, uid(), 'bom.create', ANY) })).catch(() => null);
@@ -15,9 +15,9 @@ export async function skuBarcodesView(): Promise<Raw> {
   const all = d.skus as Row[];
   const inScope = (k: Row) => (!st.brand || k.brand_id === st.brand) && (!st.cat || k.category_id === st.cat) && (!st.article || k.style_id === st.article);
   const scopeStyles = new Set(all.filter(inScope).map((k) => k.style_id));
-  const skus = all.filter((k) => inScope(k) && (!st.missing || !k.ean_piece || !k.ean_box) && (!q || `${k.code} ${k.name} ${k.ean_piece ?? ''} ${k.ean_box ?? ''}`.toLowerCase().includes(q)));
+  const skus = all.filter((k) => inScope(k) && (!q || `${k.code} ${k.name} ${k.ean_piece ?? ''} ${k.ean_box ?? ''}`.toLowerCase().includes(q)));
   const filtered = !!(st.brand || st.cat || st.article);
-  const packs = (d.packs as Row[]).filter((p) => (!filtered || (p.style_ids as string[]).some((id) => scopeStyles.has(id))) && (!st.missing || !p.ean) && (!q || `${p.code} ${p.name} ${p.ean ?? ''} ${p.contents ?? ''}`.toLowerCase().includes(q)));
+  const packs = (d.packs as Row[]).filter((p) => (!filtered || (p.style_ids as string[]).some((id) => scopeStyles.has(id))) && (!q || `${p.code} ${p.name} ${p.ean ?? ''} ${p.contents ?? ''}`.toLowerCase().includes(q)));
   const brands = [...new Map(all.filter((k) => k.brand_id).map((k) => [k.brand_id, k.brand])).entries()];
   const cats = [...new Map(all.filter((k) => k.category_id && (!st.brand || k.brand_id === st.brand)).map((k) => [k.category_id, k.category])).entries()];
   const articles = [...new Map(all.filter((k) => (!st.brand || k.brand_id === st.brand) && (!st.cat || k.category_id === st.cat)).map((k) => [k.style_id, `${k.article} · ${k.name}`])).entries()];
@@ -37,7 +37,6 @@ export async function skuBarcodesView(): Promise<Raw> {
       <select id="sb-brand" aria-label="Brand">${opts(brands.map(([id, label]) => ({ id, label })), st.brand, 'All brands')}</select>
       <select id="sb-cat" aria-label="Category">${opts(cats.map(([id, label]) => ({ id, label })), st.cat, 'All categories')}</select>
       <select id="sb-art" aria-label="Article">${opts(articles.map(([id, label]) => ({ id, label })), st.article, 'All articles')}</select>
-      <label class="chk"><input type="checkbox" id="sb-missing" ${st.missing ? 'checked' : ''} /> Only missing barcodes</label>
       ${st.tab === 'packs' && noPack && d.packEdit ? html`<button data-act="sb-fillpacks">Make ${noPack} missing pack barcode${noPack === 1 ? '' : 's'}</button>` : ''}</div>
     ${st.tab === 'skus' ? skuTable : packTable}</section>`;
 }
@@ -52,7 +51,6 @@ export async function onChange(t: HTMLInputElement): Promise<boolean> {
   if (t.id === 'sb-art') { st.article = t.value; await R.render(); return true; }
   if (t.id === 'sb-brand') { st.brand = t.value; st.cat = ''; st.article = ''; await R.render(); return true; }
   if (t.id === 'sb-cat') { st.cat = t.value; st.article = ''; await R.render(); return true; }
-  if (t.id === 'sb-missing') { st.missing = t.checked; await R.render(); return true; }
   if (t.dataset.sbbc) { const [skuId, kind] = t.dataset.sbbc.split('|'); await act('Barcode saved', (c) => cat.setEan(c, { skuId, kind: kind as 'piece' | 'box', code: t.value })); return true; }
   if (t.dataset.sbpk) { await act('Pack barcode saved', (c) => cat.setPackEan(c, { packId: t.dataset.sbpk!, code: t.value })); return true; }
   return false;
