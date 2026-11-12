@@ -304,7 +304,7 @@ export async function listMaterials(db: Db, userId: string, f: { q?: string; typ
   if (!(await can(db, userId, 'item.view', ANY))) return [];
   const q = f.q?.trim() ? `%${f.q.trim().toLowerCase()}%` : null;
   return (await db.query(
-    `SELECT i.id, i.code, i.name, i.kind, i.stock_unit, i.status, i.version, i.tracking, i.hsn_code, i.gst_rate::text, i.reorder_level::text, i.attributes, i.material_type_id, i.parent_id, i.colour_code,
+    `SELECT i.id, i.code, i.name, i.kind, i.stock_unit, i.status, i.version, i.tracking, i.hsn_code, i.gst_rate::text, i.reorder_level::text, i.attributes, i.material_type_id, i.parent_id, i.colour_code, i.vendor_name, COALESCE(i.purchase_unit, t.purchase_unit, i.stock_unit) AS purchase_unit,
             t.name AS type_name, t.code AS type_code,
             COALESCE((SELECT sum(qty) FROM stock_ledger s WHERE s.item_id=i.id AND s.status='ACCEPTED'),0)::text AS on_hand,
             COALESCE((SELECT sum(qty) FROM stock_ledger s WHERE s.item_id=i.id AND s.status='HOLD'),0)::text AS on_hold

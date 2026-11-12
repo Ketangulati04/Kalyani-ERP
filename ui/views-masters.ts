@@ -61,15 +61,6 @@ function grouped<T extends { id: string; parent_id?: string | null; colour_code?
   for (const c of list.filter((x) => x.colour_code && !seen.has(x.id))) if (!st.lvl || lvOf(levels, c.id)?.status === st.lvl) out.push(c);
   return out;
 }
-/** Everything below its MSL or due for reorder, with how much to buy. */
-function reorderCard(levels: Lv[]): Raw {
-  const rows = lvAll(levels).filter((x) => x.status === 'below_msl' || x.status === 'reorder').sort((a, b) => (a.status === b.status ? a.code.localeCompare(b.code) : a.status === 'below_msl' ? -1 : 1));
-  if (!rows.length) return html``;
-  return html`<section class="card"><h2>To buy</h2><p class="sub">Below MSL (red) or at the reorder level counting what is already coming (amber). A base material is checked against all its colours added up; buy the colours.</p>
-    <div class="scroll"><table class="mini"><thead><tr><th>Material</th><th class="r">Stock</th><th class="r">Coming</th><th class="r">MSL</th><th class="r">Reorder at</th><th class="r">Buy</th><th></th></tr></thead><tbody>${rows.map((x) => html`<tr class="pick" data-act="mat-pick" data-id="${x.id}" tabindex="0">
-      <td><b class="mono">${x.code}</b><br><small>${x.name}</small>${'base' in x && x.base ? html` <small class="muted">(all colours)</small>` : ''}</td><td class="r">${qty(String(x.stock))} ${x.unit}</td><td class="r">${qty(String(x.on_order + x.hold))}</td>
-      <td class="r">${x.msl == null ? '–' : qty(String(x.msl))}</td><td class="r">${x.reorder_level == null ? '–' : qty(String(x.reorder_level))}</td><td class="r">${x.buy ? html`<b>${qty(String(x.buy))} ${x.unit}</b>` : '–'}</td><td>${lvChip(x.status)}</td></tr>`)}</tbody></table></div></section>`;
-}
 const lvInputs = (r: LvRow, editable: boolean) => editable ? html`<td><input class="nm" data-lv="${r.id}|msl" value="${r.msl ?? ''}" inputmode="decimal" aria-label="MSL ${esc(r.code)}" /></td><td><input class="nm" data-lv="${r.id}|rl" value="${r.reorder_level ?? ''}" inputmode="decimal" aria-label="Reorder level ${esc(r.code)}" /></td><td><input class="nm" data-lv="${r.id}|rq" value="${r.reorder_qty ?? ''}" inputmode="decimal" aria-label="Reorder quantity ${esc(r.code)}" /></td>`
   : html`<td class="r">${r.msl ?? '–'}</td><td class="r">${r.reorder_level ?? '–'}</td><td class="r">${r.reorder_qty ?? '–'}</td>`;
 /** The levels of this material; for a base, of every colour too; and the controls to add colours or put it under a base. */
@@ -97,6 +88,43 @@ let matTab: 'materials' | 'types' = 'materials';
 export const setMatTab = (t: 'materials' | 'types') => { matTab = t; };
 const matTabs = () => html`<div class="tabs"><button class="${matTab === 'materials' ? 'on' : ''}" data-act="mat-tab" data-id="materials">Materials</button><button class="${matTab === 'types' ? 'on' : ''}" data-act="mat-tab" data-id="types">Material types</button></div>`;
 export const materialsView = async () => html`${matTabs()}${matTab === 'types' ? await typesView() : await itemsView('materials')}`;
+const priceOpen = new Set<string>();
+/** Materials as one list: a base material with its colours on one line, priced as a range over every vendor and colour; click the price for vendor × colour. */
+function matList(d: { list: Record<string, any>[]; all: Record<string, any>[]; types: Record<string, any>[]; colours: { code: string; name: string }[]; prices: Record<string, any>[] }): Raw {
+  const byId = new Map(d.all.map((m) => [m.id as string, m]));
+  const kidsOf = new Map<string, Record<string, any>[]>(); for (const m of d.all) if (m.colour_code && m.parent_id) { if (!kidsOf.has(m.parent_id)) kidsOf.set(m.parent_id, []); kidsOf.get(m.parent_id)!.push(m); }
+  const bases: Record<string, any>[] = []; const seen = new Set<string>();
+  for (const m of d.list) { const b = m.colour_code && m.parent_id ? byId.get(m.parent_id) ?? m : m; if (!seen.has(b.id)) { seen.add(b.id); bases.push(b); } }
+  const cname = (code: string) => d.colours.find((c) => c.code === code)?.name ?? code;
+  const rateOf = (itemId: string, vendor: string) => d.prices.find((r) => r.item_id === itemId && r.partner_id === vendor);
+  const rows = bases.map((m) => {
+    const kids = kidsOf.get(m.id) ?? []; const ids = [m.id, ...kids.map((k) => k.id)];
+    const vendors = [...new Map(d.prices.filter((r) => ids.includes(r.item_id)).map((r) => [r.partner_id as string, r.vendor as string])).entries()];
+    // each vendor × colour: the colour's own rate, else the vendor's rate for the base (which covers all colours)
+    const grid = vendors.map(([vid, vname]) => ({ vid, vname, cells: (kids.length ? kids : [m]).map((k) => { const own = rateOf(k.id, vid); const r = own ?? (k.id === m.id ? undefined : rateOf(m.id, vid)); return { k, r, own: !!own || k.id === m.id }; }) }));
+    const nums = grid.flatMap((g) => g.cells.map((c) => (c.r ? Number(c.r.rate) : NaN))).filter((x) => !Number.isNaN(x));
+    const unit = d.prices.find((r) => ids.includes(r.item_id))?.unit ?? m.stock_unit;
+    const lo = Math.min(...nums), hi = Math.max(...nums);
+    const range = nums.length ? (lo === hi ? money(String(lo)) : `${money(String(lo))} – ${money(String(hi))}`) : '';
+    const o = priceOpen.has(m.id);
+    const gsm = m.attributes?.gsm, width = m.attributes?.width ?? m.attributes?.widthCm;
+    const row = html`<tr class="pick ${m.id === st.mat ? 'on' : ''}" data-act="mat-pick" data-id="${m.id}" tabindex="0"><td><small>${m.type_name ?? 'no type'}</small></td>
+      <td><b>${m.name}</b><br><small class="mono">${m.code}</small></td>
+      <td>${kids.length ? html`<small>${kids.map((k) => cname(k.colour_code)).join(', ')}</small>` : html`<small class="muted">–</small>`}</td>
+      <td>${m.purchase_unit && m.purchase_unit !== m.stock_unit ? html`${m.purchase_unit} <small class="muted">→ ${m.stock_unit}</small>` : m.stock_unit}</td>
+      <td>${m.vendor_name ?? html`<small class="muted">–</small>`}</td><td class="r">${gsm ?? '–'}</td><td class="r">${width ? width + (m.kind === 'FABRIC' ? ' cm' : ' mm') : '–'}</td>
+      <td class="r">${range ? html`<button class="link" data-act="mat-price" data-id="${m.id}" title="Vendor and colour-wise prices"><b>${range}</b> / ${unit}</button>` : html`<small class="muted">no price</small>`}</td>
+      <td class="r">${vendors.length || '–'}</td><td>${sChip(m.status)}</td></tr>`;
+    if (!o || !grid.length) return row;
+    const cols = kids.length ? kids : [m];
+    const sub = html`<tr class="rt-sub"><td></td><td colspan="9"><table class="mini"><thead><tr><th>Vendor</th>${cols.map((k) => html`<th class="r">${kids.length ? cname(k.colour_code) : 'Price'}</th>`)}</tr></thead><tbody>${grid.map((g) => html`<tr><td>${g.vname}</td>${g.cells.map((c) => html`<td class="r">${c.r ? html`<b>${money(c.r.rate)}</b>${kids.length && !c.own ? html`<br><small class="muted">base rate</small>` : ''}<br><small class="muted">from ${c.r.effective_from}</small>` : html`<small class="muted">–</small>`}</td>`)}</tr>`)}</tbody></table></td></tr>`;
+    return html`${row}${sub}`;
+  });
+  return html`<section class="card"><div class="row"><input id="mat-q" type="search" placeholder="Search code or name" value="${st.matQ}" style="flex:1;min-width:140px" />
+    <select id="mat-tf" aria-label="Type">${opts(d.types.filter((t) => t.items > 0).map((t) => ({ id: t.id, label: t.name })), st.matType, 'All types')}</select>
+    <select id="mat-sf" aria-label="Status">${opts([{ id: 'active', label: 'Active' }, { id: 'draft', label: 'Draft' }, { id: 'submitted', label: 'Waiting for approval' }, { id: 'inactive', label: 'Inactive' }], st.matStatus, 'Any status')}</select></div>
+    ${rows.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Type</th><th>Material</th><th>Colours</th><th>UOM</th><th>Vendor name</th><th class="r">GSM</th><th class="r">Width</th><th class="r">Price</th><th class="r">Vendors</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>` : html`<p class="empty">Nothing matches.</p>`}</section>`;
+}
 async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
   const FGM = mode === 'finished'; const keep = (k: string) => (k === 'FG') === FGM;
   const d = await read(async (db) => {
@@ -109,7 +137,9 @@ async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
     const levels = keep('FABRIC') ? ((await lv.stockLevels(db, uid())) ?? []) : [];
     const colours = (await cat.listMasters(db, uid(), 'colour').catch(() => [])) as { code: string; name: string; status: string }[];
     const whs = (await db.query(`SELECT id, code, name, department FROM location WHERE level='WAREHOUSE' AND status='active' ORDER BY name`)).rows as { id: string; code: string; name: string; department: string | null }[];
-    return { types, all, list, sel, made, levels, colours, whs, units: await md.listUnits(db), create: await c('item.create'), edit: await c('item.edit'), submit: await c('item.submit'), approve: await c('item.approve'), deact: await c('item.deactivate') };
+    const prices = FGM ? [] : (await db.query(`SELECT r.item_id, r.partner_id, p.name AS vendor, r.rate::text, r.unit, r.effective_from::text FROM rate r JOIN partner p ON p.id=r.partner_id
+       WHERE r.kind='purchase' AND r.status IN ('approved','superseded') AND r.effective_from <= CURRENT_DATE AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE) ORDER BY p.name, r.effective_from DESC`)).rows as Record<string, any>[];
+    return { types, all, list, sel, made, levels, colours, whs, prices, units: await md.listUnits(db), create: await c('item.create'), edit: await c('item.edit'), submit: await c('item.submit'), approve: await c('item.approve'), deact: await c('item.deactivate') };
   });
   if (!d.types.length && !d.all.length) return denied('Materials', 'Everything you buy, make or sell.', 'Your role cannot see the materials list.');
   const low = d.all.filter((m) => m.status === 'active' && m.reorder_level && Number(m.on_hand) < Number(m.reorder_level));
@@ -140,15 +170,14 @@ async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
       <div class="col-chips">${picked.length ? picked.map((code) => html`<span class="col-chip">${d.colours.find((c) => c.code === code)?.name ?? code} <small class="mono">${code}</small><button type="button" class="ghost sm" data-act="mat-col-del" data-id="${code}" aria-label="Remove">✕</button></span>`) : html`<small class="muted">No colours added.</small>`}</div></fieldset>
     <p class="sub">The code is given from the type. Saved as a draft; send it for approval when ready.</p>
     <div class="row"><button class="primary" type="submit">Save as draft</button><button type="button" data-act="mat-new">Cancel</button></div></form>`; })() : ''}
-  <section class="card crm-sum"><div class="crm-k"><span>${FGM ? 'Finished goods' : 'Materials'}</span><b>${d.all.length}</b></div><div class="crm-k"><span>In use</span><b>${d.all.filter((m) => m.status === 'active').length}</b></div>
-    <div class="crm-k"><span>Waiting for approval</span><b class="${waiting.length ? 'warn-t' : ''}">${waiting.length}</b></div>${FGM ? html`<div class="crm-k"><span>Below reorder level</span><b class="${low.length ? 'bad-t' : ''}">${low.length}</b></div>` : html`<button class="crm-k tilebtn ${st.lvl === 'below_msl' ? 'on' : ''}" data-act="lv-filter" data-id="below_msl"><span>Below MSL</span><b class="${lvCount(d.levels, 'below_msl') ? 'bad-t' : ''}">${lvCount(d.levels, 'below_msl')}</b></button><button class="crm-k tilebtn ${st.lvl === 'reorder' ? 'on' : ''}" data-act="lv-filter" data-id="reorder"><span>To reorder</span><b class="${lvCount(d.levels, 'reorder') ? 'warn-t' : ''}">${lvCount(d.levels, 'reorder')}</b></button>`}</section>
-  ${!FGM ? reorderCard(d.levels) : ''}
-  ${byType.length ? html`<section class="card"><h2>By type</h2><div class="tbars">${byType.map((t) => html`<button class="tbar ${st.matType === t.id ? 'on' : ''}" data-act="mat-typefilter" data-id="${t.id}" title="Show only ${t.name}"><span>${t.name}</span><i style="width:${Math.max(4, (t.items / maxN) * 100)}%"></i><b>${t.items}</b></button>`)}</div></section>` : ''}
-  <section class="split"><div class="card"><h2>${FGM ? 'Finished goods' : 'Materials'}</h2>
+  ${FGM ? html`<section class="card crm-sum"><div class="crm-k"><span>${FGM ? 'Finished goods' : 'Materials'}</span><b>${d.all.length}</b></div><div class="crm-k"><span>In use</span><b>${d.all.filter((m) => m.status === 'active').length}</b></div>
+    <div class="crm-k"><span>Waiting for approval</span><b class="${waiting.length ? 'warn-t' : ''}">${waiting.length}</b></div>${FGM ? html`<div class="crm-k"><span>Below reorder level</span><b class="${low.length ? 'bad-t' : ''}">${low.length}</b></div>` : html`<button class="crm-k tilebtn ${st.lvl === 'below_msl' ? 'on' : ''}" data-act="lv-filter" data-id="below_msl"><span>Below MSL</span><b class="${lvCount(d.levels, 'below_msl') ? 'bad-t' : ''}">${lvCount(d.levels, 'below_msl')}</b></button><button class="crm-k tilebtn ${st.lvl === 'reorder' ? 'on' : ''}" data-act="lv-filter" data-id="reorder"><span>To reorder</span><b class="${lvCount(d.levels, 'reorder') ? 'warn-t' : ''}">${lvCount(d.levels, 'reorder')}</b></button>`}</section>` : ''}
+  ${FGM && byType.length ? html`<section class="card"><h2>By type</h2><div class="tbars">${byType.map((t) => html`<button class="tbar ${st.matType === t.id ? 'on' : ''}" data-act="mat-typefilter" data-id="${t.id}" title="Show only ${t.name}"><span>${t.name}</span><i style="width:${Math.max(4, (t.items / maxN) * 100)}%"></i><b>${t.items}</b></button>`)}</div></section>` : ''}
+  ${FGM ? html`<section class="split"><div class="card"><h2>${FGM ? 'Finished goods' : 'Materials'}</h2>
     <div class="row"><input id="mat-q" type="search" placeholder="Search code or name" value="${st.matQ}" style="flex:1;min-width:140px" /><select id="mat-sf" aria-label="Status">${opts([{ id: 'active', label: 'In use' }, { id: 'draft', label: 'Draft' }, { id: 'submitted', label: 'Waiting for approval' }, { id: 'inactive', label: 'Switched off' }], st.matStatus, 'Any status')}</select>${st.matType ? html`<button data-act="mat-typefilter" data-id="">Clear type filter</button>` : ''}</div>
     ${d.list.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Code</th><th>Name</th><th>Type</th><th class="r">In stock</th>${FGM ? '' : html`<th>Level</th>`}<th>Status</th></tr></thead><tbody>${grouped(d.list, d.levels).map((m) => { const lowM = m.status === 'active' && m.reorder_level && Number(m.on_hand) < Number(m.reorder_level);
       return html`<tr class="pick ${m.id === st.mat ? 'on' : ''}" data-act="mat-pick" data-id="${m.id}" tabindex="0"><td>${m.colour_code ? html`<span class="muted">↳</span> ` : ''}${m.code}</td><td>${m.colour_code ? html`<small class="muted">${m.name}</small>` : m.name}${lvBase(d.levels, m.id) ? html`<br><small>${lvBase(d.levels, m.id)!.colours.length} colours</small>` : ''}</td><td><small>${m.type_name ?? 'no type'}${FGM && d.made.has(m.id) ? ' · from a style or pack' : ''}</small></td><td class="r">${lvBase(d.levels, m.id) ? html`<b>${qty(String(lvBase(d.levels, m.id)!.stock))}</b>` : qty(m.on_hand)} ${m.stock_unit}${FGM && lowM ? html` <span class="chip bad">low</span>` : ''}</td>${FGM ? '' : html`<td>${lvChip(lvOf(d.levels, m.id)?.status)}</td>`}<td>${sChip(m.status)}</td></tr>`; })}</tbody></table></div>` : html`<p class="empty">Nothing matches.</p>`}</div>
-  <div class="card">${s && it ? html`<h2>${it.name} ${sChip(it.status)}</h2><p class="sub">${it.code} · ${it.type_name ?? 'no type'} · counted in ${it.stock_unit} · ${it.tracking === 'ROLL' ? 'tracked by roll' : it.tracking === 'LOT' ? 'tracked by lot' : 'not tracked'}</p>
+<div class="card">${s && it ? html`<h2>${it.name} ${sChip(it.status)}</h2><p class="sub">${it.code} · ${it.type_name ?? 'no type'} · counted in ${it.stock_unit} · ${it.tracking === 'ROLL' ? 'tracked by roll' : it.tracking === 'LOT' ? 'tracked by lot' : 'not tracked'}</p>
     ${open.has('editmat') && d.edit && it.status !== 'submitted' ? html`<form class="form" data-form="editmat"><div class="grid2"><label>Name<input id="em-name" value="${it.name}" /></label>
       <label>Purchase unit<select id="em-pu">${opts(d.units.map((u) => ({ id: u.code, label: `${u.name} (${u.code})` })), it.purchase_unit ?? it.stock_unit)}</select></label>
       <label>BOM unit <small>(fixed once stock is counted in it)</small><input value="${it.stock_unit}" disabled /></label>
@@ -176,7 +205,35 @@ async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
     <h3>In stock</h3>${s.stock.length ? html`<table class="mini"><thead><tr><th>Roll / lot</th><th>Where</th><th>State</th><th class="r">Qty</th></tr></thead><tbody>${s.stock.map((r) => html`<tr><td>${r.label}</td><td>${r.location}</td><td>${chip(r.status.toLowerCase() === 'accepted' ? 'accepted' : r.status.toLowerCase() === 'hold' ? 'held' : 'rejected')}</td><td class="r">${qty(r.qty)}</td></tr>`)}</tbody></table>` : html`<p class="empty">None on hand.</p>`}
     <h3>Vendor prices</h3>${s.rates.length ? html`<table class="mini"><tbody>${s.rates.map((r) => html`<tr><td>${r.vendor}</td><td class="r">${money(r.rate)} / ${r.unit}${Number(r.min_qty) ? html` <small>from ${qty(r.min_qty)}</small>` : ''}</td><td>${r.status === 'approved' ? chip('approved') : chip(r.status)}</td></tr>`)}</tbody></table>` : html`<p class="empty">No vendor price on file.</p>`}
     <p class="sub">Used on ${s.used.po} purchase order line${s.used.po === 1 ? '' : 's'}.</p>
-    <h3>History</h3><ul class="timeline">${s.history.map((h: { at: string; action: string; who: string; reason: string | null }) => html`<li><b>${h.action.replace('item.', '').replace(/\./g, ' ')}</b> by ${h.who ?? 'system'} <small>${when(h.at)}${h.reason ? ' · ' + h.reason : ''}</small></li>`)}</ul>` : html`<p class="empty">Pick a material to see its details.</p>`}</div></section>`;
+    <h3>History</h3><ul class="timeline">${s.history.map((h: { at: string; action: string; who: string; reason: string | null }) => html`<li><b>${h.action.replace('item.', '').replace(/\./g, ' ')}</b> by ${h.who ?? 'system'} <small>${when(h.at)}${h.reason ? ' · ' + h.reason : ''}</small></li>`)}</ul>` : html`<p class="empty">Pick a material to see its details.</p>`}</div></section>` : html`${matList(d)}${s && it ? html`<section class="card" id="mat-detail"><div class="row between"><span></span><button class="sm ghost" data-act="mat-pick" data-id="${it.id}">Close</button></div>${s && it ? html`<h2>${it.name} ${sChip(it.status)}</h2><p class="sub">${it.code} · ${it.type_name ?? 'no type'} · counted in ${it.stock_unit} · ${it.tracking === 'ROLL' ? 'tracked by roll' : it.tracking === 'LOT' ? 'tracked by lot' : 'not tracked'}</p>
+    ${open.has('editmat') && d.edit && it.status !== 'submitted' ? html`<form class="form" data-form="editmat"><div class="grid2"><label>Name<input id="em-name" value="${it.name}" /></label>
+      <label>Purchase unit<select id="em-pu">${opts(d.units.map((u) => ({ id: u.code, label: `${u.name} (${u.code})` })), it.purchase_unit ?? it.stock_unit)}</select></label>
+      <label>BOM unit <small>(fixed once stock is counted in it)</small><input value="${it.stock_unit}" disabled /></label>
+      <label>${it.stock_unit} in 1 purchase unit <small>(blank = worked out from GSM and width, for fabric)</small><input id="em-pf" inputmode="decimal" value="${it.purchase_factor_src === 'typed' && it.purchase_factor ? Number(it.purchase_factor) : ''}" /></label>
+      <label>Vendor technical name<input id="em-vn" value="${it.vendor_name ?? ''}" /></label>
+      <label>HSN code<input id="em-hsn" value="${it.hsn_code ?? ''}" /></label><label>GST %<input id="em-gst" value="${it.gst_rate ?? ''}" /></label>
+      <label>GSM<input id="em-gsm" inputmode="decimal" value="${it.attributes?.gsm ?? ''}" /></label><label>Width (cm)<input id="em-width" inputmode="decimal" value="${it.attributes?.width ?? it.attributes?.widthCm ?? ''}" /></label>
+      <label>Default warehouse<select id="em-wh">${opts(d.whs.map((w) => ({ id: w.id, label: w.name })), it.default_location_id ?? '', 'None')}</select></label>
+      <label>Purchase in pack of<input id="em-pack" inputmode="decimal" value="${it.purchase_pack ? Number(it.purchase_pack) : ''}" /></label><label>Notes<input id="em-desc" value="${it.description ?? ''}" /></label></div>
+      ${it.status === 'active' ? html`<p class="sub">This material is in use, so the change goes to the owner for approval; the current details stay until then.</p>` : ''}
+      <div class="row"><button class="primary" type="submit">Save changes</button><button type="button" data-act="mat-edit">Cancel</button></div></form>` : html`
+    ${(() => { const ty = d.types.find((x) => x.id === it.material_type_id); return ty ? html`<p class="note">${unitsText(effectiveUnits(ty, it))}${it.purchase_factor ? (it.purchase_factor_src === 'auto' ? ' The conversion is worked out from this material\'s width and GSM.' : ' This material has its own conversion.') : ''}</p>` : ''; })()}
+    <div class="kvs"><div class="kv"><span>Purchase unit</span><b>${it.purchase_unit ?? it.stock_unit}${it.purchase_unit && it.purchase_factor ? ` (1 = ${Number(it.purchase_factor)} ${it.stock_unit})` : ''}</b></div><div class="kv"><span>BOM unit</span><b>${it.stock_unit}</b></div>
+      <div class="kv"><span>Vendor technical name</span><b>${it.vendor_name ?? '–'}</b></div><div class="kv"><span>GSM · width</span><b>${it.attributes?.gsm ?? '–'} · ${it.attributes?.width ?? it.attributes?.widthCm ?? '–'} cm</b></div>
+      <div class="kv"><span>Default warehouse</span><b>${d.whs.find((w) => w.id === it.default_location_id)?.name ?? '–'}</b></div><div class="kv"><span>Purchase in pack of</span><b>${it.purchase_pack ? Number(it.purchase_pack) : '–'}</b></div>
+      <div class="kv"><span>HSN code</span><b>${it.hsn_code ?? '–'}</b></div><div class="kv"><span>GST</span><b>${it.gst_rate ? Number(it.gst_rate) + '%' : '–'}</b></div><div class="kv"><span>Reorder level</span><b>${it.reorder_level ? qty(it.reorder_level) + ' ' + it.stock_unit : '–'}</b></div>
+      ${(it.attr_schema ?? []).map((a: md.AttrDef) => html`<div class="kv"><span>${a.label}</span><b>${it.attributes?.[a.key] ?? '–'}${it.attributes?.[a.key] && a.unit ? ' ' + a.unit : ''}</b></div>`)}</div>
+    ${it.description ? html`<p>${it.description}</p>` : ''}`}
+    <div class="row">${d.edit && it.status !== 'submitted' && !open.has('editmat') && !(FGM && d.made.has(it.id)) ? html`<button data-act="mat-edit">Edit</button>` : ''}${FGM && d.made.has(it.id) ? html`<small class="sub">Made from a style or pack. Change it on the Products screen.</small>` : ''}
+      ${it.status === 'draft' && d.submit ? html`<button class="primary" data-act="mat-submit">Send for approval</button>` : ''}
+      ${it.status === 'submitted' && d.approve && !mine ? html`<button class="primary" data-act="mat-approve">Approve</button>` : ''}${it.status === 'submitted' && mine ? html`<small class="sub">Waiting for someone else to approve. You cannot approve what you made.</small>` : ''}
+      ${it.status === 'active' && d.deact ? html`<button data-act="mat-offopen">Make inactive…</button>` : ''}${it.status === 'inactive' && d.deact ? html`<button data-act="mat-on">Make active</button>` : ''}</div>
+    ${open.has('matoff') ? html`<form class="row" data-form="mat-off"><input id="mat-reason" placeholder="Why is it being made inactive? (the owner approves)" style="flex:1" /><button type="submit">Confirm</button></form>` : ''}
+    ${!FGM ? levelsPanel(it, d.levels, d.colours, d.all, d.create, d.edit) : ''}
+    <h3>In stock</h3>${s.stock.length ? html`<table class="mini"><thead><tr><th>Roll / lot</th><th>Where</th><th>State</th><th class="r">Qty</th></tr></thead><tbody>${s.stock.map((r) => html`<tr><td>${r.label}</td><td>${r.location}</td><td>${chip(r.status.toLowerCase() === 'accepted' ? 'accepted' : r.status.toLowerCase() === 'hold' ? 'held' : 'rejected')}</td><td class="r">${qty(r.qty)}</td></tr>`)}</tbody></table>` : html`<p class="empty">None on hand.</p>`}
+    <h3>Vendor prices</h3>${s.rates.length ? html`<table class="mini"><tbody>${s.rates.map((r) => html`<tr><td>${r.vendor}</td><td class="r">${money(r.rate)} / ${r.unit}${Number(r.min_qty) ? html` <small>from ${qty(r.min_qty)}</small>` : ''}</td><td>${r.status === 'approved' ? chip('approved') : chip(r.status)}</td></tr>`)}</tbody></table>` : html`<p class="empty">No vendor price on file.</p>`}
+    <p class="sub">Used on ${s.used.po} purchase order line${s.used.po === 1 ? '' : 's'}.</p>
+    <h3>History</h3><ul class="timeline">${s.history.map((h: { at: string; action: string; who: string; reason: string | null }) => html`<li><b>${h.action.replace('item.', '').replace(/\./g, ' ')}</b> by ${h.who ?? 'system'} <small>${when(h.at)}${h.reason ? ' · ' + h.reason : ''}</small></li>`)}</ul>` : html`<p class="empty">Pick a material to see its details.</p>`}</section>` : ''}`}`;
 }
 
 // ───────────────────────── Material types ─────────────────────────
@@ -371,7 +428,8 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
     case 'mat-col-del': { capMat(); st.draft['mat-cols'] = (st.draft['mat-cols'] ?? '').split(',').filter((x) => x && x !== id).join(','); return done(); }
     case 'mat-tab': matTab = id as 'materials' | 'types'; return done();
     case 'mat-new': { toggle('newmat'); st.draft = {}; st.newType = ''; await R.render(); if (open.has('newmat')) document.getElementById('newmat-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return true; }
-    case 'mat-pick': st.mat = st.mat === id ? '' : id; open.delete('editmat'); open.delete('matoff'); return done();
+    case 'mat-pick': st.mat = st.mat === id ? '' : id; open.delete('editmat'); open.delete('matoff'); await done(); if (st.mat) document.getElementById('mat-detail')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return true;
+    case 'mat-price': if (priceOpen.has(id)) priceOpen.delete(id); else priceOpen.add(id); await R.render(); return true;
     case 'mat-typefilter': st.matType = st.matType === id ? '' : id; return done();
     case 'mat-edit': toggle('editmat'); return done();
     case 'mat-offopen': toggle('matoff'); return done();
@@ -484,6 +542,7 @@ export async function onChange(t: HTMLInputElement): Promise<boolean> {
   if (t.dataset.mat === 'u') { capMat(); await R.render(); return true; }
   if (t.id === 'mat-col-add' && t.value) { capMat(); const now = (st.draft['mat-cols'] ?? '').split(',').filter(Boolean); if (!now.includes(t.value)) now.push(t.value); st.draft['mat-cols'] = now.join(','); await R.render(); return true; }
   if (t.id === 'mat-sf') { st.matStatus = t.value; await R.render(); return true; }
+  if (t.id === 'mat-tf') { st.matType = t.value; await R.render(); return true; }
   if (t.id === 'p-sf') { st.stat[roleNow()] = t.value; await R.render(); return true; }
   if (t.id === 'p-tf') { st.vtype = t.value; await R.render(); return true; }
   return false;
