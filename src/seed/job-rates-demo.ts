@@ -36,6 +36,19 @@ export async function seedJobRates(w: World) {
   const nv = await w.as('buy', (c) => md.createParty(c, { name: 'Vardhman Threads', role: 'vendor', supplies: ['raw'], gstin: '03AABCV1234F1Z5', pan: 'AABCV1234F', city: 'Ludhiana', state: 'Punjab', phone: '9814012345', paymentDays: 45,
     bankAccount: '50100223344556', contact: { name: 'Harpreet Singh', phone: '9814012346', role: 'Sales' } } as never)) as { id: string; version: number };
   await w.as('buy', (c) => masters.submitPartner(c, { partnerId: nv.id, expectedVersion: nv.version }));
+  // approved BOMs for two more articles, so picot elastic (skin), the label and thread are used in more than one article
+  const item = async (code: string) => (await q('SELECT id FROM item WHERE code=$1', [code]))[0]?.id as string | undefined;
+  const skin = await item('TRM-002'), lbl = await item('LBL-001'), thr = await item('THR-001');
+  if (skin && lbl && thr) for (const [code, picot] of [['KL-102', '0.9000'], ['KL-210', '1.2000']] as const) {
+    const styleId = await style(code); if (!styleId) continue;
+    const b = await w.as('md', (c) => bom.startBom(c, { styleId, blank: true }));
+    const saved = await w.as('md', (c) => bom.saveBomLines(c, { bomId: b.id, expectedRev: b.rev, notes: 'Trims', lines: [
+      { section: 'TRIM', itemId: skin, qty: picot, wastagePct: '3', note: 'Waist and leg' }, { section: 'TRIM', itemId: thr, qty: '0.0030', wastagePct: '5' },
+      { stage: 'STITCHING', section: 'PACKING', itemId: lbl, qty: '1', note: 'Brand label' }] }));
+    await w.as('md', (c) => bom.submitBom(c, { bomId: b.id, expectedRev: saved.rev }));
+    const rev = (await q('SELECT rev FROM bom WHERE id=$1', [b.id]))[0].rev;
+    await w.as('eng', (c) => bom.approveBom(c, { bomId: b.id, expectedRev: rev }));
+  }
   // a WSP and MRP change by the master-data steward, waiting for the owner
   const kl = (await q(`SELECT id, version, rate::text, mrp::text FROM product_style WHERE code='KP-520'`))[0];
   if (kl) {
