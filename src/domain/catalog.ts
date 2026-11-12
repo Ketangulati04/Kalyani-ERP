@@ -180,11 +180,12 @@ export const updateMaster = (ctx: Ctx, kind: Kind, i: MasterEdit) => updateMaste
 /** Every SKU and every pack with its barcodes, for the SKU and barcodes screen. */
 export async function barcodeList(db: Db, userId: string) {
   await assertCan(db, userId, 'item.view', ANY);
-  const skus = (await db.query(`SELECT k.id, k.code, k.size, k.colour_code, k.cup, s.id AS style_id, s.code AS article, s.name, s.mrp::text, s.rate::text, s.status AS article_status, i.status AS item_status, b.name AS brand,
+  const skus = (await db.query(`SELECT k.id, k.code, k.size, k.colour_code, k.cup, s.id AS style_id, s.code AS article, s.name, s.mrp::text, s.rate::text, s.status AS article_status, i.status AS item_status, b.name AS brand, s.brand_id, s.category_id, c.name AS category,
       (SELECT code FROM sku_ean e WHERE e.sku_id=k.id AND e.kind='piece') AS ean_piece, (SELECT code FROM sku_ean e WHERE e.sku_id=k.id AND e.kind='box') AS ean_box
-    FROM sku k JOIN product_style s ON s.id=k.style_id JOIN item i ON i.id=k.item_id LEFT JOIN brand b ON b.id=s.brand_id WHERE s.combo_of IS NULL ORDER BY s.code, k.colour_code, k.cup, k.code`)).rows;
+    FROM sku k JOIN product_style s ON s.id=k.style_id JOIN item i ON i.id=k.item_id LEFT JOIN brand b ON b.id=s.brand_id LEFT JOIN product_category c ON c.id=s.category_id WHERE s.combo_of IS NULL ORDER BY s.code, k.colour_code, k.cup, k.code`)).rows;
   const packs = (await db.query(`SELECT p.id, p.code, p.name, p.status, p.ean, COALESCE((SELECT sum(qty) FROM sku_pack_line WHERE pack_id=p.id AND kind='SKU'),0)::int AS pieces,
-      (SELECT string_agg(CASE WHEN l.qty = 1 THEN s.code ELSE l.qty::int || ' × ' || s.code END, ', ' ORDER BY s.code) FROM sku_pack_line l JOIN sku s ON s.id=l.sku_id WHERE l.pack_id=p.id) AS contents
+      (SELECT string_agg(CASE WHEN l.qty = 1 THEN s.code ELSE l.qty::int || ' × ' || s.code END, ', ' ORDER BY s.code) FROM sku_pack_line l JOIN sku s ON s.id=l.sku_id WHERE l.pack_id=p.id) AS contents,
+      ARRAY(SELECT DISTINCT s.style_id FROM sku_pack_line l JOIN sku s ON s.id=l.sku_id WHERE l.pack_id=p.id) AS style_ids
     FROM sku_pack p ORDER BY p.code`)).rows;
   return { skus, packs };
 }
