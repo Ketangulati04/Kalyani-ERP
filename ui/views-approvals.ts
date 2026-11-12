@@ -9,17 +9,35 @@ type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-exp
 const st = { status: 'pending' as string, open: '' as string };
 const TONE: Record<string, string> = { pending: 'warn', approved: 'ok', rejected: 'bad', withdrawn: 'neutral' };
 
-export async function approvalsView(): Promise<Raw> {
+const FG = new Set(['product_style', 'sku', 'sku_pack', 'brand', 'product_category', 'colour']);
+type Scope = 'fg' | 'bom' | 'other';
+const inScope = (t: string, k: Scope) => (k === 'fg' ? FG.has(t) : k === 'bom' ? t === 'bom' : !FG.has(t) && t !== 'bom');
+
+/** The owner's master requests of one kind: finished goods, BOM approvals, or every other master. */
+async function changes(k: Scope) {
   const d = await read((db) => gov.listChanges(db, uid(), { status: st.status || undefined }));
-  const rows = d.rows as Row[];
+  const rows = (d.rows as Row[]).filter((r) => inScope(r.entity_type, k));
   const sw = d.owner ? html`<button class="${d.on ? '' : 'primary'}" data-act="ap-switch" data-id="${d.on ? 'off' : 'on'}">${d.on ? 'Switch approval off' : 'Switch approval on'}</button>` : undefined;
   const filt = html`<div class="row">${['pending', 'approved', 'rejected', 'withdrawn', ''].map((s) => html`<button class="sm ${st.status === s ? 'primary' : 'ghost'}" data-act="ap-filter" data-id="${s}">${s || 'all'}</button> `)}</div>`;
   const table = rows.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>#</th><th>Change</th><th>Asked by</th><th>When</th><th>State</th><th></th></tr></thead><tbody>${rows.map((r) => html`<tr>
     <td class="mono">${r.number}</td><td>${r.summary}${r.reason ? html`<br><small class="muted">${r.reason}</small>` : ''}</td><td>${r.requester}</td><td><small>${String(r.requested_at).slice(0, 16).replace('T', ' ')}</small></td>
     <td><span class="chip ${TONE[r.status] ?? 'neutral'}">${r.status}</span>${r.decider ? html`<br><small>${r.decider}</small>` : ''}</td>
     <td>${r.status !== 'pending' ? '' : d.owner ? html`<button class="sm primary" data-act="ap-ok" data-id="${r.id}">Approve</button> <button class="sm" data-act="ap-no" data-id="${r.id}">Reject</button>` : r.requested_by === uid() ? html`<button class="sm" data-act="ap-back" data-id="${r.id}">Withdraw</button>` : ''}</td></tr>`)}</tbody></table></div>` : html`<p class="empty">Nothing here.</p>`;
-  return html`${head('Master approvals', d.owner ? `Every new master or change made by someone else waits here for you. Old values stay in use until you approve; approved changes flow into open transactions. Approval is ${d.on ? 'on' : 'off'}.` : 'Your master changes waiting for the owner, and what was decided.', sw)}
-  <section class="card">${filt}${table}</section>`;
+  return { d, sw, body: html`${filt}${table}` };
+}
+
+/** Finished goods master: new articles, SKUs, packs, brands, categories and colours, and changes to them. */
+export async function fgApprovalsView(): Promise<Raw> {
+  const { d, sw, body } = await changes('fg');
+  return html`${head('FG master approvals', d.owner ? `New articles, SKUs, packs, brands, categories and colours, and changes to them, made by someone else. Old values stay in use until you approve. Approval is ${d.on ? 'on' : 'off'}.` : 'Your finished goods master changes waiting for the owner, and what was decided.', sw)}
+  <section class="card">${body}</section>`;
+}
+
+/** Every other master: materials and types, vendors, rates, warehouses. */
+export async function approvalsView(): Promise<Raw> {
+  const { d, sw, body } = await changes('other');
+  return html`${head('Other master approvals', d.owner ? `Materials and types, vendors, rates and warehouses changed by someone else. Finished goods are under Approvals → FG master, BOMs under Approvals → BOM approvals. Approval is ${d.on ? 'on' : 'off'}.` : 'Your master changes waiting for the owner, and what was decided.', sw)}
+  <section class="card">${body}</section>`;
 }
 
 const STAGE: Record<string, string> = { CUTTING: 'Cutting', STITCHING: 'Stitching', PACKING: 'Packing' };
@@ -37,9 +55,12 @@ export async function bomApprovalsView(): Promise<Raw> {
       ${d.approve && !own ? html`<div class="row"><button class="primary" data-act="ab-approve" data-id="${b.id}" data-rev="${b.rev}">Approve</button><input id="ab-r-${b.id}" placeholder="What needs changing (to return)" style="flex:1;min-width:160px" aria-label="Reason" /><button data-act="ab-return" data-id="${b.id}" data-rev="${b.rev}">Return</button><a class="link" href="#products" data-act="ab-goto" data-id="${b.style_id}">Open in BOM &amp; packs</a></div>`
         : html`<p class="note">${own ? 'You made or sent this version, so someone else approves it.' : 'Waiting for an approver.'}</p>`}</section>`; };
   const LBL: Record<string, string> = { 'bom.approve': 'Approved', 'bom.return': 'Returned', 'bom.submit': 'Sent for approval' };
-  return html`${head('BOM approvals', 'New and edited BOMs wait here. A version is used only after it is approved; until then the one in use stays. With owner approval on, an approval by anyone but the owner also goes to Master approvals for the owner.')}
+  const oc = await changes('bom');
+  const forOwner = oc.d.owner || (oc.d.rows as Row[]).some((r) => r.entity_type === 'bom');
+  return html`${head('BOM approvals', 'New and edited BOMs wait here. A version is used only after it is approved; until then the one in use stays. With owner approval on, an approval by anyone but the owner comes back here for the owner to confirm.')}
     ${d.waiting.length ? d.waiting.map(card) : html`<section class="card"><p class="empty">No BOM is waiting for approval.</p></section>`}
-    <section class="card"><h2>Latest</h2>${d.decided.length ? html`<ul class="timeline">${(d.decided as Row[]).map((x) => html`<li><b>${LBL[x.action] ?? x.action}</b> · <span class="mono">${x.code}</span> v${x.version} <small>by ${x.who ?? 'system'} · ${when(x.at)}${x.reason ? ' · ' + x.reason : ''}</small></li>`)}</ul>` : html`<p class="empty">Nothing yet.</p>`}</section>`;
+    <section class="card"><h2>Latest</h2>${d.decided.length ? html`<ul class="timeline">${(d.decided as Row[]).map((x) => html`<li><b>${LBL[x.action] ?? x.action}</b> · <span class="mono">${x.code}</span> v${x.version} <small>by ${x.who ?? 'system'} · ${when(x.at)}${x.reason ? ' · ' + x.reason : ''}</small></li>`)}</ul>` : html`<p class="empty">Nothing yet.</p>`}</section>
+    ${forOwner ? html`<section class="card"><h2>${oc.d.owner ? 'Approvals waiting for you (owner)' : 'Your approvals waiting for the owner'}</h2>${oc.body}</section>` : ''}`;
 }
 
 export async function onClick(t: HTMLElement): Promise<boolean> {
