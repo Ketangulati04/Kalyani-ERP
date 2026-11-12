@@ -4,6 +4,7 @@ import { html, qty, esc, dateOnly, type Raw } from './lib.js';
 import { uid, read, val, act, head, denied, R, opts, S } from './ctx.js';
 import * as wh from '../src/domain/warehouses.js';
 import * as lv from '../src/domain/stock-levels.js';
+import * as mm from '../src/domain/material-msl.js';
 import { can } from '../src/core/permissions.js';
 
 const ANY = { anySite: true } as const;
@@ -69,25 +70,37 @@ export async function mslFgView(): Promise<Raw> {
 }
 const fg = { brand: '', cat: '', art: '' };
 
+/** Material MSL: each material with its colours, stock, MSL and monthly usage; Details shows it colour by colour, where it is used, and a suggested MSL. */
+const mt = { type: '', open: new Set<string>() };
 export async function mslView(): Promise<Raw> {
-  const d = await read(async (db) => ({ levels: await lv.stockLevels(db, uid()), edit: await can(db, uid(), 'item.edit', ANY) }));
-  if (!d.levels) return denied('MSL', 'Minimum stock.', 'Your role cannot see stock levels.');
-  type L = (typeof d.levels)[number]; type C = L['colours'][number];
-  const all = d.levels.flatMap((x) => [x as L | C, ...x.colours]);
-  const n = (s: string) => all.filter((x) => x.status === s).length;
+  const d = await read(async (db) => ({ rows: await mm.materialMsl(db, uid()), edit: await can(db, uid(), 'item.edit', ANY) }));
+  if (!d.rows) return denied('Material MSL', 'Minimum stock of materials.', 'Your role cannot see stock levels.');
+  type M = NonNullable<typeof d.rows>[number];
   const q = st.q.toLowerCase();
-  const show = d.levels.filter((x) => (!q || `${x.code} ${x.name}`.toLowerCase().includes(q) || x.colours.some((c) => `${c.code} ${c.name}`.toLowerCase().includes(q)))
+  const all = d.rows as M[];
+  const types = [...new Set(all.map((x) => x.type_name).filter(Boolean) as string[])].sort().map((t) => ({ id: t, label: t }));
+  const rows = all.filter((x) => (!mt.type || x.type_name === mt.type) && (!q || `${x.code} ${x.name}`.toLowerCase().includes(q) || x.colours.some((c) => `${c.code} ${c.name}`.toLowerCase().includes(q)))
     && (!st.lvl || x.status === st.lvl || x.colours.some((c) => c.status === st.lvl)));
-  const box = (r: L | C, k: 'msl' | 'rl' | 'rq', v: number | null) => d.edit ? html`<input class="nm" data-lv="${r.id}|${k}" value="${v ?? ''}" inputmode="decimal" aria-label="${k} ${esc(r.code)}" />` : html`${v ?? '–'}`;
-  const line = (r: L | C, sub: boolean) => html`<tr class="${sub ? 'sub-row' : ''}"><td>${sub ? html`<span class="muted">↳</span> ` : ''}<b class="mono">${r.code}</b><br><small>${r.name}${'base' in r && r.base ? ' · all colours' : ''}</small></td>
-    <td class="r">${qty(String(r.stock))} ${r.unit}</td><td class="r">${qty(String(r.on_order + r.hold))}</td><td>${box(r, 'msl', r.msl)}</td><td>${box(r, 'rl', r.reorder_level)}</td><td>${box(r, 'rq', r.reorder_qty)}</td>
-    <td>${chip(r.status)}</td><td class="r">${r.buy ? html`<b>${qty(String(r.buy))}</b>` : '–'}</td></tr>`;
-  return html`${head('Colour-wise material MSL', 'Each material and each of its colours: stock that passed quality, what is coming (on order or on quality hold), the MSL (never go below it), the reorder level (buy when stock plus coming falls to it) and how much to buy then. A material split into colours is checked on all its colours added up and on each colour.',
-    d.edit ? html`<button class="primary" data-act="sm-lv-save">Save levels</button>` : undefined)}
+  const n = (s: string) => all.flatMap((x) => (x.colours.length ? x.colours : [x])).filter((x) => x.status === s).length;
+  const f2 = (v: number) => (v ? qty(String(Math.round(v * 100) / 100)) : html`<small class="muted">0</small>`);
+  const used = (arts: { code: string; name: string; per_piece: number }[], unit: string) => arts.length ? html`${arts.map((a) => html`<div><b class="mono">${a.code}</b> <small>${a.name} · ${Math.round(a.per_piece * 10000) / 10000} ${unit}/pc</small></div>`)}` : html`<small class="muted">not in any approved BOM</small>`;
+  const detail = (x: M) => { const lines = x.colours.length ? x.colours : [x as unknown as M['colours'][number] & { articles: M['articles']; monthly: number; suggested: number | null }];
+    return html`<tr class="rt-sub"><td colspan="8"><div class="scroll"><table class="mini msl-detail"><thead><tr><th>${x.colours.length ? 'Colour' : 'Material'}</th><th class="r">Stock</th><th class="r">Monthly usage</th><th>Used in (average per piece)</th><th class="r">Current MSL</th><th class="r">Last MSL</th><th>Revised on</th><th class="r" title="Usage during the lead time (${x.lead} days)">Suggested MSL</th><th>New MSL</th></tr></thead>
+    <tbody>${lines.map((c) => html`<tr><td>${c.colour ? html`${c.name}` : html`<b>${c.name}</b>`}<br><small class="mono">${c.code}</small></td><td class="r">${qty(String(c.stock))} ${c.unit}</td><td class="r">${f2(c.monthly)} ${c.monthly ? c.unit : ''}</td><td>${used(c.articles, c.unit)}</td>
+      <td class="r"><b>${c.msl ?? '–'}</b></td><td class="r">${c.msl_prev ?? '–'}</td><td>${c.msl_revised_on ? dateOnly(c.msl_revised_on) : '–'}</td>
+      <td class="r">${c.suggested ?? '–'}${c.suggested != null && c.suggested !== c.msl && d.edit ? html` <button class="sm ghost" data-act="sm-fg-use" data-id="${c.id}" data-v="${c.suggested}" title="Put the suggestion in the New MSL box">use</button>` : ''}</td>
+      <td>${d.edit ? html`<input class="nm" data-lvx="${c.id}|msl" value="${c.msl ?? ''}" inputmode="decimal" aria-label="New MSL ${esc(c.code)}" />` : html`${c.msl ?? '–'}`}</td></tr>`)}
+      ${x.colours.length ? html`<tr><td><b>All colours</b></td><td class="r"><b>${qty(String(x.stock))} ${x.unit}</b></td><td class="r"><b>${f2(x.monthly)}</b> ${x.monthly ? x.unit : ''}</td><td></td><td class="r"><b>${x.msl ?? '–'}</b></td><td class="r">${x.msl_prev ?? '–'}</td><td>${x.msl_revised_on ? dateOnly(x.msl_revised_on) : '–'}</td><td class="r">${x.suggested ?? '–'}</td><td><small class="muted">adds up the colours</small></td></tr>` : ''}</tbody></table></div>
+      ${d.edit ? html`<div class="row"><button class="sm" data-act="sm-fg-useall">Use all suggestions</button><button class="sm primary" data-act="sm-fg-save">Save new MSL</button><small class="sub">Monthly usage: pieces dispatched a month (last 6 months) × the approved BOMs, with wastage. Suggested MSL covers ${x.lead} days of usage (the lead time).${x.colours.length ? ' The material\'s MSL is its colours added up and changes with them.' : ''}</small></div>` : ''}</td></tr>`; };
+  return html`${head('Material MSL', 'Each material with its colours: stock that passed quality, the MSL, and how much production uses a month. Details shows it colour by colour, which articles use it, and a suggested MSL.')}
     ${tiles(n)}
-    <section class="card"><div class="row"><input id="sm-q" type="search" placeholder="Material code or name" value="${st.q}" style="flex:1;min-width:180px" aria-label="Search materials" />${st.lvl ? html`<button class="sm" data-act="sm-lvl" data-id="">Show all</button>` : ''}</div>
-    <div class="scroll"><table class="mini"><thead><tr><th>Material</th><th class="r">Stock</th><th class="r">Coming</th><th>MSL</th><th>Reorder at</th><th>Reorder qty</th><th>Level</th><th class="r">Buy</th></tr></thead>
-    <tbody>${show.map((x) => html`${line(x, false)}${x.colours.map((c) => line(c, true))}`)}</tbody></table></div>${show.length ? '' : html`<p class="empty">Nothing matches.</p>`}</section>`;
+    <section class="card"><div class="row"><input id="sm-q" type="search" placeholder="Material or colour" value="${st.q}" style="flex:1;min-width:180px" aria-label="Search materials" />
+      <select id="mt-type" aria-label="Type">${opts(types, mt.type, 'All types')}</select>${st.lvl ? html`<button class="sm" data-act="sm-lvl" data-id="">Show all</button>` : ''}</div>
+    <div class="scroll"><table class="mini"><thead><tr><th>Material</th><th>Colours</th><th class="r">Stock</th><th class="r">MSL</th><th class="r">Monthly usage</th><th class="r">Coming</th><th>Level</th><th></th></tr></thead>
+    <tbody>${rows.map((x) => { const o = mt.open.has(x.id); return html`<tr><td><b>${x.name}</b><br><small class="mono">${x.code}</small>${x.type_name ? html` <small class="muted">· ${x.type_name}</small>` : ''}</td>
+      <td>${x.colours.length ? html`<small>${x.colours.map((c) => c.name.replace(x.name, '').replace(/^[,\s]+/, '') || c.colour).join(', ')}</small>` : html`<small class="muted">–</small>`}</td>
+      <td class="r"><b>${qty(String(x.stock))}</b> ${x.unit}</td><td class="r">${x.msl ?? '–'}</td><td class="r">${f2(x.monthly)}${x.monthly ? ' ' + x.unit : ''}</td><td class="r">${x.on_order + x.hold ? qty(String(x.on_order + x.hold)) : '–'}</td><td>${chip(x.status)}</td>
+      <td><button class="sm ${o ? 'primary' : ''}" data-act="sm-mt-open" data-id="${x.id}">${o ? 'Hide' : 'Details'}</button></td></tr>${o ? detail(x) : ''}`; })}</tbody></table></div>${rows.length ? '' : html`<p class="empty">Nothing matches.</p>`}</section>`;
 }
 
 // ───────────── warehouse layout and allotment ─────────────
@@ -151,6 +164,7 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
     }
     case 'sm-fg-use': { const e = document.querySelector(`input[data-lvx="${id}|msl"]`) as HTMLInputElement | null; if (e) e.value = (t.closest('[data-v]') as HTMLElement).dataset.v ?? ''; return true; }
     case 'sm-fg-useall': { t.closest('tr.rt-sub')?.querySelectorAll('[data-act="sm-fg-use"]').forEach((b) => { const x = b as HTMLElement; const e = document.querySelector(`input[data-lvx="${x.dataset.id}|msl"]`) as HTMLInputElement | null; if (e) e.value = x.dataset.v ?? ''; }); return true; }
+    case 'sm-mt-open': if (mt.open.has(id)) mt.open.delete(id); else mt.open.add(id); await R.render(); return true;
     case 'sm-fg-open': if (st.open.has(id)) st.open.delete(id); else st.open.add(id); await R.render(); return true;
     case 'sm-type-save': {
       const vals = collect();
@@ -181,6 +195,7 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
   return false;
 }
 export async function onChange(t: HTMLElement): Promise<boolean> {
+  if (t.id === 'mt-type') { mt.type = (t as HTMLSelectElement).value; await R.render(); return true; }
   if (t.id === 'fg-brand' || t.id === 'fg-cat' || t.id === 'fg-art') { const v = (t as HTMLSelectElement).value; if (t.id === 'fg-brand') { fg.brand = v; fg.art = ''; } else if (t.id === 'fg-cat') { fg.cat = v; fg.art = ''; } else fg.art = v; await R.render(); return true; }
   if (t.id === 'sm-wh') { st.wh = (t as HTMLSelectElement).value; st.shelf = ''; await R.render(); return true; }
   return false;

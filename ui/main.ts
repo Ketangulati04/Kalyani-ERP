@@ -62,8 +62,7 @@ const GROUPS: { title: string; key: 'vendor' | 'approve' | 'stock' | 'sampling' 
     { id: 'approvals', label: 'Other masters', hint: 'Materials, vendors, warehouses' } ] },
   { title: 'Stock management', key: 'stock', items: [
     { id: 'mslfg', label: 'Finished goods MSL', hint: 'Minimum stock of each article and SKU' },
-    { id: 'msltype', label: 'Material type MSL', hint: 'Minimum stock of a whole material type' },
-    { id: 'msl', label: 'Colour-wise material MSL', hint: 'Minimum stock of each material and colour' },
+    { id: 'msl', label: 'Material MSL', hint: 'Minimum stock of each material and its colours' },
     { id: 'storage', label: 'Warehouse management', hint: 'Rows, racks, shelves and what is on them' } ] },
   { title: 'Sampling', key: 'sampling', items: [
     { id: 'fabricsamples', label: 'Fabric and trim samples', hint: 'New materials from vendors' },

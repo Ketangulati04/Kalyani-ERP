@@ -22,6 +22,6 @@ describe('finished goods MSL by season', () => {
     const r = (await w.pool.query(`SELECT msl_prev::float, msl_revised_on IS NOT NULL AS dated, min_stock::float FROM item WHERE id=$1`, [k.id])).rows[0];
     expect(r).toEqual({ msl_prev: 24, dated: true, min_stock: 36 });
     const art = (await lv.fgLevels(w.pool, w.actors.md.id))!.find((x) => (x.skus as { id: string }[]).some((s) => s.id === k.id))!;
-    expect(art.skus.find((s: { id: string }) => s.id === k.id)).toMatchObject({ msl: 36, msl_prev: 24, ord_s: 0, sale_w: 0 });
+    expect((art.skus as { id: string }[]).find((s) => s.id === k.id)).toMatchObject({ msl: 36, msl_prev: 24, ord_s: 0, sale_w: 0 });
   });
 });

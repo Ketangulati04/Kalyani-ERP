@@ -95,6 +95,15 @@ async function setStockLevelsNow(ctx: Ctx, i: { itemId: string; expectedVersion:
   const changed = (min == null ? null : Number(min)) !== (it.min_stock == null ? null : Number(it.min_stock));
   const r = (await ctx.db.query(`UPDATE item SET min_stock=$2, reorder_level=$3, reorder_qty=$4, version=version+1${changed ? ', msl_prev=min_stock, msl_revised_on=CURRENT_DATE' : ''} WHERE id=$1 RETURNING *`, [it.id, min, rl, rq])).rows[0];
   await audit(ctx, { action: 'item.levels', entityType: 'item', entityId: it.id, before: { msl: it.min_stock, reorder: it.reorder_level, qty: it.reorder_qty }, after: { msl: min, reorder: rl, qty: rq } });
+  // a colour's MSL changed: the material's MSL is all its colours added up (its reorder level is lifted if it would fall below)
+  if (changed && it.colour_code && it.parent_id) {
+    const p = (await ctx.db.query(`SELECT b.id, b.min_stock, b.reorder_level::float AS rl, (SELECT sum(c.min_stock) FROM item c WHERE c.parent_id=b.id AND c.colour_code IS NOT NULL)::float AS total
+       FROM item b WHERE b.id=$1 FOR UPDATE`, [it.parent_id])).rows[0];
+    if (p && (p.total ?? null) !== (p.min_stock == null ? null : Number(p.min_stock))) {
+      await ctx.db.query(`UPDATE item SET msl_prev=min_stock, msl_revised_on=CURRENT_DATE, min_stock=$2, reorder_level=CASE WHEN reorder_level IS NOT NULL AND $2::numeric > reorder_level THEN $2::numeric ELSE reorder_level END, version=version+1 WHERE id=$1`, [p.id, p.total]);
+      await audit(ctx, { action: 'item.levels', entityType: 'item', entityId: p.id, before: { msl: p.min_stock }, after: { msl: p.total }, reason: 'Colours added up' });
+    }
+  }
   return r;
 }
 
@@ -116,7 +125,7 @@ export const statusOf = (stock: number, onOrder: number, msl: number | null, rl:
 export async function stockLevels(db: Db, userId: string) {
   if (!(await can(db, userId, 'item.view', ANY))) return null;
   const items = (await db.query(
-    `SELECT i.id, i.code, i.name, i.kind, i.status, i.stock_unit AS unit, i.parent_id, i.colour_code, i.min_stock::float AS msl, i.reorder_level::float AS rl, i.reorder_qty::float AS rq, i.material_type_id,
+    `SELECT i.id, i.code, i.name, i.kind, i.status, i.stock_unit AS unit, i.parent_id, i.colour_code, i.min_stock::float AS msl, i.reorder_level::float AS rl, i.reorder_qty::float AS rq, i.material_type_id, i.msl_prev::float AS msl_prev, i.msl_revised_on::text AS msl_revised_on,
             COALESCE((SELECT sum(qty) FROM stock_ledger s WHERE s.item_id=i.id AND s.status='ACCEPTED'),0)::float AS stock,
             COALESCE((SELECT sum(qty) FROM stock_ledger s WHERE s.item_id=i.id AND s.status='HOLD'),0)::float AS hold,
             COALESCE((SELECT sum(l.qty - l.received_qty) FROM po_line l JOIN purchase_order p ON p.id=l.po_id WHERE l.item_id=i.id AND p.status IN ('approved','released','acknowledged','partial_receipt')),0)::float AS on_order
@@ -129,7 +138,7 @@ export async function stockLevels(db: Db, userId: string) {
     const row = (y: Row, stock: number, hold: number, onOrder: number) => {
       const status = statusOf(stock, onOrder + hold, y.msl, y.rl);
       const step = units.get(y.id)?.step ?? null;
-      return { id: y.id as string, code: y.code as string, name: y.name as string, colour: y.colour_code as string | null, status, unit: y.unit as string, stock, hold, on_order: onOrder, msl: y.msl as number | null, reorder_level: y.rl as number | null, reorder_qty: y.rq as number | null,
+      return { id: y.id as string, code: y.code as string, name: y.name as string, colour: y.colour_code as string | null, status, unit: y.unit as string, stock, hold, on_order: onOrder, msl: y.msl as number | null, reorder_level: y.rl as number | null, reorder_qty: y.rq as number | null, msl_prev: y.msl_prev as number | null, msl_revised_on: y.msl_revised_on as string | null, version: 0,
         buy: status === 'below_msl' || status === 'reorder' ? suggest(y, stock, onOrder + hold, step) : null };
     };
     const colours = cs.map((c) => row(c, c.stock, c.hold, c.on_order));
