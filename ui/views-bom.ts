@@ -8,7 +8,7 @@ type Ln = { stage: string; job: boolean; jobProcess: string; jobInput: string; j
 type Pk = { skus: { skuId: string; qty: string }[]; mats: { itemId: string; qty: string }[] };
 const st = {
   tab: 'bom' as 'bom' | 'packs' | 'plan', // articles, their SKUs and barcodes are on the Finished goods screen
-  styleId: '', bomId: '', skuPrev: '',
+  styleId: '', bomId: '', skuPrev: '', fBrand: '', fCat: '',
   ed: null as null | { bomId: string; rev: number; lines: Ln[]; notes: string },
   pk: { skus: [], mats: [] } as Pk, pkCode: '', pkName: '', pkNotes: '',
   newStyle: false, editStyle: false, pickCells: new Set<string>(),
@@ -96,7 +96,17 @@ declare function loadType(): Promise<{
   packs: Awaited<ReturnType<typeof bom.listPacks>>; jobbers: { id: string; name: string }[]; overview: Awaited<ReturnType<typeof bom.bomOverview>>; prev: Awaited<ReturnType<typeof bom.skuBom>> | null; create: boolean; approve: boolean;
 } | null>;
 
-const stylePicker = (d: D) => html`<label class="inline">Style <select id="bm-style" data-bm="style">${opts(d.styles.map((s) => ({ id: s.id, label: `${s.code} · ${s.name}` })), st.styleId)}</select></label>`;
+/** Brand and category narrow the article list; the article picks the BOM shown. */
+const stylePicker = (d: D) => {
+  const all = d.styles.filter((s) => !s.combo_of);
+  const brands = [...new Map(all.filter((s) => s.brand_id).map((s) => [s.brand_id, s.brand])).entries()];
+  const cats = [...new Map(all.filter((s) => s.category_id).map((s) => [s.category_id, s.category_name])).entries()];
+  const list = all.filter((s) => (!st.fBrand || s.brand_id === st.fBrand) && (!st.fCat || s.category_id === st.fCat));
+  return html`<div class="row bm-filters"><label class="inline">Brand <select id="bm-fbrand">${opts(brands.map(([id, n]) => ({ id, label: n })), st.fBrand, 'All brands')}</select></label>
+    <label class="inline">Category <select id="bm-fcat">${opts(cats.map(([id, n]) => ({ id, label: n })), st.fCat, 'All categories')}</select></label>
+    <label class="inline" style="flex:1;min-width:220px">Article <select id="bm-style" data-bm="style" style="flex:1">${list.length ? opts(list.map((s) => ({ id: s.id, label: `${s.code} · ${s.name}${s.active_version ? '' : ' (no BOM yet)'}` })), st.styleId) : html`<option value="">No article matches</option>`}</select></label>
+    <small class="muted">${list.length} of ${all.length} articles</small></div>`;
+};
 
 // ── BOM builder ──
 function bomTab(d: D): Raw {
@@ -290,6 +300,12 @@ export async function onSubmit(form: string, f?: HTMLElement): Promise<boolean> 
 }
 
 export async function onChange(t: HTMLInputElement): Promise<boolean> {
+  if (t.id === 'bm-fbrand' || t.id === 'bm-fcat') {
+    syncLines(); syncPack(); if (t.id === 'bm-fbrand') st.fBrand = t.value; else st.fCat = t.value;
+    const list = await read((db) => bom.listStyles(db, uid())); const ok = list.filter((s) => !s.combo_of && (!st.fBrand || s.brand_id === st.fBrand) && (!st.fCat || s.category_id === st.fCat));
+    if (!ok.some((s) => s.id === st.styleId)) { st.styleId = ok[0]?.id ?? st.styleId; st.bomId = ''; st.skuPrev = ''; st.planRes = null; st.plan = {}; fresh(); }
+    await R.render(); return true;
+  }
   if (t.id === 'bm-style') { syncLines(); syncPack(); st.styleId = t.value; st.bomId = ''; st.skuPrev = ''; st.pickCells.clear(); st.planRes = null; st.plan = {}; fresh(); await R.render(); return true; }
   if (t.dataset.bm === 'job' || t.dataset.bm === 'jin' || t.dataset.bm === 'item') { syncLines(); await R.render(); return true; }
   return false;
