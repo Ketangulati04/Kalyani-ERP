@@ -17,6 +17,17 @@ describe('costing', () => {
     expect(c.calc.material).toBeGreaterThan(0);
     expect(await cs.getCosting(w.pool, w.actors.sto.id, { styleId: style })).toBeNull();
   });
+  it('averages over every size, lets a colour be picked, another vendor price be chosen and waste be changed', async () => {
+    const c = (await cs.getCosting(w.pool, w.actors.own.id, { styleId: style }))!;
+    expect(c.n_skus).toBe(12); expect(c.avg_mrp).toBe(125);
+    const pic = c.lines.find((l) => l.code === 'TRM-002')!;                        // 0.85 m with 3% waste in every size of v1? v1 has sizes S..XL
+    const blk = (await cs.getCosting(w.pool, w.actors.own.id, { styleId: style, colour: 'BLK' }))!;
+    expect(blk.n_skus).toBe(4);
+    const lbl = c.lines.find((l) => l.code === 'LBL-001')!;
+    const dr = await cs.getCosting(w.pool, w.actors.own.id, { styleId: style, draft: { ...c.sheet, waste: { [lbl.item_id]: 10 } } });
+    expect(dr!.lines.find((l) => l.code === 'LBL-001')).toMatchObject({ waste: 10, gross: 1.1, waste_changed: true });
+    expect(pic.options.length).toBeGreaterThan(0);
+  });
   it('adds direct and indirect expenses and works the margins up to the consumer price', async () => {
     await expect(w.as('eng', (c) => cs.saveCosting(c, { styleId: style, expectedVersion: 0, direct: [], indirect: [], distributor: { kind: 'pct', value: 0 }, retailer: { kind: 'pct', value: 0 } }))).rejects.toThrow('costing.manage');
     await w.as('own', (c) => cs.saveCosting(c, { styleId: style, expectedVersion: 0, direct: [{ name: 'Stitching', kind: 'amount', value: 10 }], indirect: [{ name: 'Overheads', kind: 'pct', value: 10 }], distributor: { kind: 'pct', value: 10 }, retailer: { kind: 'amount', value: 20 } }));

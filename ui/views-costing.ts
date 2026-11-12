@@ -4,7 +4,7 @@ import { uid, read, act, head, denied, R, opts } from './ctx.js';
 import * as cs from '../src/domain/costing.js';
 
 type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-const st = { brand: '', cat: '', styleId: '', skuId: '', bomId: '', draft: null as null | cs.Sheet, draftFor: '' };
+const st = { brand: '', cat: '', styleId: '', colour: '', bomId: '', draft: null as null | cs.Sheet, draftFor: '', priceOpen: '', base: null as null | cs.Sheet };
 const STAGE: Record<string, string> = { CUTTING: 'Fabric BOM', STITCHING: 'Accessories BOM', PACKING: 'Packing BOM' };
 const rs = (n: number | null | undefined) => (n == null ? '–' : money(String(n)));
 const SUGGEST = { direct: ['Cutting labour', 'Stitching labour', 'Finishing and packing labour'], indirect: ['Factory overheads', 'Admin and selling', 'Finance cost'] };
@@ -15,30 +15,40 @@ export async function costingView(): Promise<Raw> {
   const brands = [...new Map((arts as Row[]).filter((a) => a.brand_id).map((a) => [a.brand_id, a.brand])).entries()];
   const cats = [...new Map((arts as Row[]).filter((a) => a.category_id && (!st.brand || a.brand_id === st.brand)).map((a) => [a.category_id, a.category])).entries()];
   const list = (arts as Row[]).filter((a) => (!st.brand || a.brand_id === st.brand) && (!st.cat || a.category_id === st.cat));
-  if (!list.some((a) => a.id === st.styleId)) { st.styleId = (list.find((a) => a.active_version) ?? list[0])?.id ?? ''; st.skuId = ''; st.bomId = ''; }
+  if (!list.some((a) => a.id === st.styleId)) { st.styleId = (list.find((a) => a.active_version) ?? list[0])?.id ?? ''; st.colour = ''; st.bomId = ''; }
   const filters = html`<section class="card"><div class="row bm-filters"><label class="inline">Brand <select id="cs-brand">${opts(brands.map(([id, n]) => ({ id, label: n })), st.brand, 'All brands')}</select></label>
     <label class="inline">Category <select id="cs-cat">${opts(cats.map(([id, n]) => ({ id, label: n })), st.cat, 'All categories')}</select></label>
-    <label class="inline" style="flex:1;min-width:220px">Article <select id="cs-art" style="flex:1">${list.length ? opts(list.map((a) => ({ id: a.id, label: `${a.code} · ${a.name}${a.active_version ? '' : ' (no BOM yet)'}` })), st.styleId) : html`<option value="">No article matches</option>`}</select></label></div></section>`;
+    <label class="inline" style="flex:1;min-width:220px">Article <select id="cs-art" style="flex:1">${list.length ? opts(list.map((a) => ({ id: a.id, label: `${a.code} · ${a.name}${a.active_version ? '' : ' (no BOM yet)'}` })), st.styleId) : html`<option value="">No article matches</option>`}</select></label>COLOURS</div></section>`;
   if (!st.styleId) return html`${head('Costing', 'Pick an article.')}${filters}`;
   if (st.draftFor !== st.styleId) { st.draft = null; st.draftFor = st.styleId; }
-  const d = await read((db) => cs.getCosting(db, uid(), { styleId: st.styleId, skuId: st.skuId || undefined, bomId: st.bomId || undefined, draft: st.draft }))!;
+  const d = await read((db) => cs.getCosting(db, uid(), { styleId: st.styleId, colour: st.colour || undefined, bomId: st.bomId || undefined, draft: st.draft }))!;
   if (!d) return denied('Costing', '', 'Your role cannot see costing.');
+  st.base = d.sheet;
+  const filtersFull = raw(filters.s.replace('COLOURS', html`<label class="inline">Colour <select id="cs-col">${opts(d.colours.map((c: Row) => ({ id: c.code, label: c.name })), d.colour, 'All colours')}</select></label>`.s));
   const c = d.calc; const sh = d.sheet; const edit = d.manage;
-  const pick = html`<div class="row"><label class="inline">SKU <select id="cs-sku">${opts(d.skus.map((k: Row) => ({ id: k.id, label: `${k.code} · ${k.colour_code} ${k.cup ? k.cup + ' ' : ''}${k.size}` })), d.sku?.id ?? '')}</select></label>
+  const pick = html`<div class="row"><div class="cost-top"><span>Average MRP <small>(all colours)</small></span><b>${rs(d.avg_mrp)}</b></div><div class="cost-top"><span>WSP</span><b>${rs(d.avg_wsp)}</b></div>
+    <div class="cost-top"><span>Averaged over</span><b>${d.n_skus} SKU${d.n_skus === 1 ? '' : 's'}</b><small>${d.colour ? (d.colours.find((c: Row) => c.code === d.colour)?.name ?? d.colour) : 'all colours'} · sizes ${d.sizes.join(', ')}</small></div>
     ${d.boms.length > 1 ? html`<label class="inline">BOM <select id="cs-bom">${opts(d.boms.map((b: Row) => ({ id: b.id, label: `v${b.version} · ${b.status === 'active' ? 'in use' : b.status === 'submitted' ? 'waiting for approval' : b.status}` })), d.bom?.id ?? '')}</select></label>` : ''}
-    <small class="muted">Quantities follow the chosen SKU's size and colour.</small></div>`;
+    </div>`;
   // ── complete BOM ──
   const bomCard = html`<section class="card"><h2>${d.style.code} · ${d.style.name} <small class="muted">${d.style.brand ?? ''}${d.style.category ? ' · ' + d.style.category : ''}</small></h2>${pick}
     ${!d.bom ? html`<p class="empty">This article has no BOM yet. Make one in Products → BOM &amp; packs.</p>` : html`
     <div class="scroll"><table class="mini cost-bom"><thead><tr><th>Material</th><th class="r">Per piece</th><th class="r">Waste %</th><th class="r">With waste</th><th class="r">Rate</th><th class="r">Cost</th></tr></thead>
     <tbody>${(['CUTTING', 'STITCHING', 'PACKING'] as const).map((stg) => { const ls = (d.lines as Row[]).filter((l) => l.stage === stg); if (!ls.length) return '';
       const sub = ls.reduce((a, l) => a + (l.cost ?? 0), 0);
-      return html`<tr class="sub-row"><td colspan="5"><b>${STAGE[stg]}</b></td><td class="r"><b>${rs(Math.round(sub * 100) / 100)}</b></td></tr>${ls.map((l) => html`<tr>
-        <td><span class="mono">${l.code}</span> ${l.name}${l.vendor ? html`<br><small class="muted">${l.job ? 'input from' : 'from'} ${l.vendor}</small>` : ''}${l.job ? html`<br><small class="warn-t">sub-contract${l.job.process ? ' · ' + l.job.process : ''}: send ${qty(String(l.job.input_qty))} ${l.job.input_code} (${l.job.loss}% loss)${l.job.job_rate != null ? ` + job charge ${money(String(l.job.job_rate))} each${l.job.job_vendor ? ' (' + l.job.job_vendor + ')' : ''}` : ' · no job-work rate yet'}</small>` : ''}</td>
-        <td class="r">${qty(String(l.net))} ${l.unit}</td><td class="r">${l.waste}</td><td class="r">${qty(String(l.gross))}</td>
-        <td class="r">${l.rate != null ? html`${money(String(l.rate))}${l.job ? html`<br><small>input</small>` : ''}` : html`<span class="warn-t">no price</span>`}</td><td class="r">${rs(l.cost)}</td></tr>`)}`; })}</tbody>
+      return html`<tr class="sub-row"><td colspan="5"><b>${STAGE[stg]}</b></td><td class="r"><b>${rs(Math.round(sub * 100) / 100)}</b></td></tr>${ls.map((l) => { const key = l.buy_item as string; const open = st.priceOpen === key || st.priceOpen === 'job:' + key;
+        const priceBtn = (k: string, rate: number | null, label: string) => html`<button class="link price-btn" data-act="cs-price" data-id="${k}" title="See every vendor's price">${rate != null ? money(String(rate)) : html`<span class="warn-t">no price</span>`}${label ? html`<br><small>${label}</small>` : ''}</button>`;
+        const optTable = (k: string, list: Row[], cur: string | null, what: string) => html`<div class="price-list"><b>${what}</b>${list.length ? html`<table class="mini"><thead><tr><th></th><th>Vendor</th><th class="r">Rate</th><th>From</th><th>Note</th></tr></thead><tbody>${list.map((o, n) => html`<tr>
+            <td><input type="radio" name="cs-pick-${k}" data-cspick="${k}" value="${o.id}" ${o.id === cur ? raw('checked') : ''} ${edit ? '' : raw('disabled')} /></td><td>${o.vendor}${n === 0 ? html` <span class="chip ok">cheapest</span>` : ''}</td><td class="r">${money(String(o.rate))} / ${o.unit}</td><td>${o.from_date}</td>
+            <td><small>${[o.process, Number(o.min_qty) ? `from ${o.min_qty}` : '', o.from_base ? 'rate of the base material' : '', o.quote_ref ? 'quote ' + o.quote_ref : ''].filter(Boolean).join(' · ')}</small></td></tr>`)}</tbody></table>` : html`<p class="empty">No vendor has an approved price for this yet. Add one in Masters → Vendor rates.</p>`}</div>`;
+        return html`<tr>
+        <td><span class="mono">${l.code}</span> ${l.name}${l.vendor ? html`<br><small class="muted">${l.job ? 'input from' : 'from'} ${l.vendor}</small>` : ''}${l.used_by < l.of_skus ? html`<br><small class="muted">used in ${l.used_by} of ${l.of_skus} SKUs</small>` : ''}${l.job ? html`<br><small class="warn-t">sub-contract${l.job.process ? ' · ' + l.job.process : ''}: send ${qty(String(l.job.input_qty))} ${l.job.input_code} (${l.job.loss}% loss) + job charge </small>${priceBtn('job:' + key, l.job.job_rate, '')}${l.job.job_vendor ? html` <small class="muted">${l.job.job_vendor}</small>` : ''}` : ''}</td>
+        <td class="r">${qty(String(l.net))} ${l.unit}</td>
+        <td class="r">${edit ? html`<input class="num" data-csw="${l.item_id}" data-bomw="${l.bom_waste}" value="${l.waste}" inputmode="decimal" aria-label="Waste % ${l.code}" />${l.waste_changed ? html`<br><small class="muted">BOM ${l.bom_waste}</small>` : ''}` : l.waste}</td><td class="r">${qty(String(l.gross))}</td>
+        <td class="r">${priceBtn(key, l.rate, l.job ? 'input' : '')}</td><td class="r">${rs(l.cost)}</td></tr>
+        ${open ? html`<tr class="sub-row"><td colspan="6">${st.priceOpen === key ? optTable(key, l.options, l.rate_id, `Prices for ${l.job ? l.job.input_code + ' (input)' : l.code}`) : optTable('job:' + key, l.job?.job_options ?? [], l.job?.job_rate_id ?? null, `Job-work charges${l.job?.process ? ' for ' + l.job.process : ''}`)}${edit ? html`<p class="sub">Pick the price to use in this costing; save to keep it.</p>` : ''}</td></tr>` : ''}`; })}`; })}</tbody>
     <tfoot><tr><td colspan="5"><b>Material cost per piece</b>${d.unpriced ? html` <small class="warn-t">(${d.unpriced} without a price, counted as 0)</small>` : ''}</td><td class="r"><b>${rs(c.material)}</b></td></tr></tfoot></table></div>
-    <p class="sub">Prices are the cheapest approved vendor rates in force today (Masters → Vendor rates). A sub-contracted line costs its input bought plus the job-work charge.</p>`}</section>`;
+    <p class="sub">Quantities are the average over every size${d.colour ? ' of this colour' : ' and colour'}. Click a rate to see every vendor's price and pick the one to use; the cheapest approved rate in force is used otherwise. Waste % can be changed here for costing only; the BOM keeps its own. A sub-contracted line costs its input bought plus the job-work charge.</p>`}</section>`;
   // ── expenses ──
   const chargeRows = (kind: 'direct' | 'indirect', rows: Row[]) => html`${(sh[kind] as cs.Charge[]).map((x, n) => html`<tr>
       <td>${edit ? html`<input id="cs-${kind}-${n}-name" value="${x.name}" list="cs-sug-${kind}" placeholder="Expense" />` : x.name}</td>
@@ -68,24 +78,25 @@ export async function costingView(): Promise<Raw> {
     ${!c.wsp ? html`<p class="note warn-t">This article has no WSP yet; set it in Masters → Finished goods to see margins.</p>` : ''}
     ${edit ? html`<label>Notes<input id="cs-notes" value="${sh.notes ?? ''}" placeholder="Assumptions, e.g. labour at 8 pieces an hour" /></label>
       <div class="row"><button class="primary" data-act="cs-save">Save costing</button>${st.draft ? html`<button class="ghost" data-act="cs-reset">Undo changes</button><span class="note">Not saved yet</span>` : ''}${d.updated ? html`<small class="muted">Last saved ${when(d.updated.at)}</small>` : ''}</div>` : sh.notes ? html`<p class="sub">${sh.notes}</p>` : ''}</section>`;
-  const perSku = d.per_sku.length > 1 ? html`<section class="card"><h2>Every SKU</h2><p class="sub">Material cost changes with size; expenses and margins as above.</p><div class="scroll"><table class="mini"><thead><tr><th>SKU</th><th class="r">Material</th><th class="r">Total cost</th><th class="r">Our margin</th><th></th></tr></thead><tbody>
-    ${(d.per_sku as Row[]).map((k) => html`<tr class="pick ${k.id === d.sku?.id ? 'on' : ''}" data-act="cs-sku" data-id="${k.id}" tabindex="0"><td class="mono">${k.code}</td><td class="r">${rs(k.material)}</td><td class="r">${rs(k.total)}</td><td class="r ${k.our_margin != null && k.our_margin < 0 ? 'bad-t' : ''}">${rs(k.our_margin)}</td><td>${k.unpriced ? html`<small class="warn-t">${k.unpriced} without price</small>` : ''}</td></tr>`)}</tbody></table></div></section>` : '';
   return html`${head('Costing', 'The full BOM priced from vendor rates, then direct and indirect expenses, our margin on the WSP, and the distributor’s and retailer’s margins up to the consumer price. Each expense or margin is a % or an amount per piece.')}
-    ${filters}${bomCard}${sheet}${perSku}`;
+    ${filtersFull}${bomCard}${sheet}`;
 }
 
 /** Read the sheet back from the page. */
 function readSheet(): cs.Sheet {
   const g = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value ?? '';
   const rows = (kind: 'direct' | 'indirect') => { const out: cs.Charge[] = []; for (let n = 0; document.getElementById(`cs-${kind}-${n}-name`); n++) out.push({ name: g(`cs-${kind}-${n}-name`), kind: g(`cs-${kind}-${n}-kind`) as 'pct' | 'amount', value: Number(g(`cs-${kind}-${n}-value`) || 0) }); return out; };
-  return { direct: rows('direct'), indirect: rows('indirect'), distributor: { kind: g('cs-distributor-kind') as 'pct', value: Number(g('cs-distributor-value') || 0) }, retailer: { kind: g('cs-retailer-kind') as 'pct', value: Number(g('cs-retailer-value') || 0) }, notes: g('cs-notes') };
+  const waste: Record<string, number> = { ...(st.draft?.waste ?? st.base?.waste ?? {}) };
+  document.querySelectorAll<HTMLInputElement>('input[data-csw]').forEach((x) => { const v = x.value.trim(); if (v === '' || Number(v) === Number(x.dataset.bomw)) delete waste[x.dataset.csw!]; else waste[x.dataset.csw!] = Number(v); });
+  return { choices: { ...(st.draft?.choices ?? st.base?.choices ?? {}) }, waste, direct: rows('direct'), indirect: rows('indirect'), distributor: { kind: g('cs-distributor-kind') as 'pct', value: Number(g('cs-distributor-value') || 0) }, retailer: { kind: g('cs-retailer-kind') as 'pct', value: Number(g('cs-retailer-value') || 0) }, notes: g('cs-notes') };
 }
 const current = async () => st.draft ?? (await read((db) => cs.getCosting(db, uid(), { styleId: st.styleId })))!.sheet;
 export async function onClick(t: HTMLElement): Promise<boolean> {
   const b = t.closest('[data-act^="cs-"]') as HTMLElement | null; if (!b) return false;
   const id = b.dataset.id ?? '';
   switch (b.dataset.act) {
-    case 'cs-sku': st.skuId = id; await R.render(); return true;
+    case 'cs-price': st.priceOpen = st.priceOpen === id ? '' : id; await R.render(); return true;
+    case 'cs-wreset': { const s = readSheet(); delete s.waste![id]; st.draft = s; await R.render(); return true; }
     case 'cs-add': { const s = document.getElementById('cs-notes') ? readSheet() : await current(); const k = id as 'direct' | 'indirect'; const used = new Set(s[k].map((x) => x.name)); s[k].push({ name: SUGGEST[k].find((x) => !used.has(x)) ?? '', kind: k === 'direct' ? 'amount' : 'pct', value: 0 }); st.draft = s; await R.render(); return true; }
     case 'cs-del': { const s = readSheet(); const [k, n] = id.split(':'); (s[k as 'direct'] as cs.Charge[]).splice(Number(n), 1); st.draft = s; await R.render(); return true; }
     case 'cs-reset': st.draft = null; await R.render(); return true;
@@ -99,8 +110,10 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
 export async function onChange(t: HTMLInputElement): Promise<boolean> {
   if (t.id === 'cs-brand') { st.brand = t.value; st.cat = ''; await R.render(); return true; }
   if (t.id === 'cs-cat') { st.cat = t.value; await R.render(); return true; }
-  if (t.id === 'cs-art') { st.styleId = t.value; st.skuId = ''; st.bomId = ''; await R.render(); return true; }
-  if (t.id === 'cs-sku') { if (document.getElementById('cs-notes')) st.draft = st.draft ? readSheet() : st.draft; st.skuId = t.value; await R.render(); return true; }
+  if (t.id === 'cs-art') { st.styleId = t.value; st.colour = ''; st.bomId = ''; st.priceOpen = ''; await R.render(); return true; }
+  if (t.id === 'cs-col') { if (st.draft) st.draft = readSheet(); st.colour = t.value; await R.render(); return true; }
+  if (t.dataset.cspick) { const s = readSheet(); s.choices![t.dataset.cspick] = t.value; st.draft = s; await R.render(); return true; }
+  if (t.dataset.csw) { st.draft = readSheet(); await R.render(); return true; }
   if (t.id === 'cs-bom') { st.bomId = t.value; await R.render(); return true; }
   if (t.dataset.cs || t.id.startsWith('cs-direct-') || t.id.startsWith('cs-indirect-')) { st.draft = readSheet(); await R.render(); return true; }
   return false;

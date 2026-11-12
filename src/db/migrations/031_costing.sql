@@ -14,3 +14,6 @@ CREATE TABLE article_costing (
 INSERT INTO permission_def(key, area, label) VALUES ('costing.view', 'Costing', 'view'), ('costing.manage', 'Costing', 'manage') ON CONFLICT (key) DO NOTHING;
 INSERT INTO role_permission(role_key, permission) SELECT r.key, p FROM role r, unnest(ARRAY['costing.view','costing.manage']) p WHERE r.key IN ('OWN','MD') ON CONFLICT DO NOTHING;
 INSERT INTO role_permission(role_key, permission) SELECT r.key, 'costing.view' FROM role r WHERE r.key IN ('ENG','COM','FC','PLN') ON CONFLICT DO NOTHING;
+-- the price picked for a material (a rate id; key = item id, or "job:" + input item id for a job-work charge) and waste % changed for costing
+ALTER TABLE article_costing ADD COLUMN IF NOT EXISTS choices jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE article_costing ADD COLUMN IF NOT EXISTS waste jsonb NOT NULL DEFAULT '{}';

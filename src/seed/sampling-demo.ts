@@ -2,6 +2,7 @@ import type { World } from './demo.js';
 import * as sm from '../domain/sampling.js';
 import * as bom from '../domain/bom.js';
 import * as cs from '../domain/costing.js';
+import * as masters from '../domain/masters.js';
 import { SWATCH } from './swatches.js';
 
 /** Browser demo only: three new product samples at different stages. */
@@ -32,6 +33,14 @@ export async function seedBomWaiting(w: World) {
 /** Browser demo only: a costing sheet for the rib brief. */
 export async function seedCostingDemo(w: World) {
   const st = (await w.pool.query(`SELECT id FROM product_style WHERE code='BRF-01'`)).rows[0]; if (!st) return;
+  // second vendors, so costing can pick between prices
+  const q = async (sql: string) => (await w.pool.query(sql)).rows[0]?.id as string | undefined;
+  const picot = await q(`SELECT id FROM item WHERE code='TRM-002'`), anand = await q(`SELECT id FROM partner WHERE name='Anand Elastics'`), sunrise = w.vendorId, comfort = await q(`SELECT id FROM partner WHERE name='Comfort Garments Pvt Ltd'`);
+  for (const [pid, item, rate] of [[sunrise, picot, '3.3500'], [anand, w.items.fabric, '244.0000'], [comfort ?? anand, w.items.fabric, '258.0000']] as const) {
+    if (!pid || !item) continue;
+    const r = await w.as('buy', (c) => masters.proposeRate(c, { partnerId: pid, itemId: item, rate, effectiveFrom: '2026-10-01', quoteRef: 'Q-' + rate.replace('.', '') }));
+    await w.as('com', (c) => masters.approveRate(c, { rateId: r.id }));
+  }
   await w.as('own', (c) => cs.saveCosting(c, { styleId: st.id, expectedVersion: 0,
     direct: [{ name: 'Cutting labour', kind: 'amount', value: 2.5 }, { name: 'Stitching labour', kind: 'amount', value: 9 }, { name: 'Finishing and packing labour', kind: 'amount', value: 1.5 }],
     indirect: [{ name: 'Factory overheads', kind: 'pct', value: 12 }, { name: 'Admin and selling', kind: 'pct', value: 5 }],
