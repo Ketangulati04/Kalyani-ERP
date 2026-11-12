@@ -24,7 +24,13 @@ const charge = (c: { kind: string; value: number }, base: number) => (c.kind ===
 /** Every rate in force today for these items (a colour also gets its base material's), cheapest first. */
 async function ratesInForce(db: Db, ids: string[], kind: 'purchase' | 'job') {
   if (!ids.length) return new Map<string, Row[]>();
-  const r = await db.query(`SELECT x.id AS item_id, r.id, r.rate::float AS rate, r.unit, r.process, r.min_qty::float AS min_qty, r.effective_from::text AS from_date, r.quote_ref, p.name AS vendor, (r.item_id <> x.id) AS from_base
+  // what we bought from that vendor in the last 12 months: ordered on approved orders, and received (the item itself, or for a base material, any of its colours)
+  const r = await db.query(`SELECT x.id AS item_id, r.id, r.rate::float AS rate, r.unit, r.process, r.min_qty::float AS min_qty, r.effective_from::text AS from_date, r.quote_ref, p.name AS vendor, (r.item_id <> x.id) AS from_base,
+      COALESCE((SELECT sum(l.qty) FROM po_line l JOIN purchase_order o ON o.id=l.po_id WHERE o.partner_id=r.partner_id AND (l.item_id=x.id OR l.item_id IN (SELECT c.id FROM item c WHERE c.parent_id=x.id))
+        AND o.status NOT IN ('draft','approval_pending','cancelled') AND o.created_at >= now() - interval '1 year'),0)::float AS bought_qty,
+      COALESCE((SELECT sum(l.received_qty) FROM po_line l JOIN purchase_order o ON o.id=l.po_id WHERE o.partner_id=r.partner_id AND (l.item_id=x.id OR l.item_id IN (SELECT c.id FROM item c WHERE c.parent_id=x.id))
+        AND o.status NOT IN ('draft','cancelled') AND o.created_at >= now() - interval '1 year'),0)::float AS received_qty,
+      (SELECT stock_unit FROM item WHERE id=x.id) AS stock_unit
       FROM item x JOIN rate r ON r.item_id IN (x.id, x.parent_id) JOIN partner p ON p.id=r.partner_id
       WHERE x.id = ANY($1::uuid[]) AND r.kind=$2 AND r.status IN ('approved','superseded') AND r.effective_from <= CURRENT_DATE AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE)
       ORDER BY x.id, r.rate, (r.item_id = x.id) DESC`, [ids, kind]);

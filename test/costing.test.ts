@@ -27,6 +27,7 @@ describe('costing', () => {
     const dr = await cs.getCosting(w.pool, w.actors.own.id, { styleId: style, draft: { ...c.sheet, waste: { [lbl.item_id]: 10 } } });
     expect(dr!.lines.find((l) => l.code === 'LBL-001')).toMatchObject({ waste: 10, gross: 1.1, waste_changed: true });
     expect(pic.options.length).toBeGreaterThan(0);
+    expect(pic.options[0]).toHaveProperty('bought_qty'); expect(pic.options[0]).toHaveProperty('received_qty');
   });
   it('adds direct and indirect expenses and works the margins up to the consumer price', async () => {
     await expect(w.as('eng', (c) => cs.saveCosting(c, { styleId: style, expectedVersion: 0, direct: [], indirect: [], distributor: { kind: 'pct', value: 0 }, retailer: { kind: 'pct', value: 0 } }))).rejects.toThrow('costing.manage');
