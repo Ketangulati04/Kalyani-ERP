@@ -74,14 +74,22 @@ export async function ratesView(): Promise<Raw> {
     const waiting = g.rows.filter((r) => r.status === 'proposed').length;
     const o = st.open.has(g.key);
     const baseCode = head0.colour_code ? head0.base_code : head0.item_code, baseName = head0.colour_code ? head0.base_name : head0.item_name;
+    const live = g.rows.filter((r) => r.in_force || r.status === 'proposed');
+    const froms = [...new Set(live.filter((r) => r.in_force).map((r) => r.effective_from as string))].sort();
+    const refs = [...new Set(live.map((r) => r.quote_ref).filter(Boolean) as string[])];
+    const seen = new Set<string>(); const docs = live.flatMap((r) => r.docs as Row[]).filter((x) => { const k = `${x.file}|${x.bytes}`; if (seen.has(k)) return false; seen.add(k); return true; });
+    const waitOf = (id: string) => g.rows.find((r) => r.item_id === id && r.status === 'proposed');
     const sum = html`<tr class="rt-grp"><td>${head0.vendor}<br><small class="mono">${head0.vendor_code}</small></td><td><span class="chip ${head0.kind === 'job' ? 'warn' : 'neutral'}">${head0.kind === 'job' ? 'Job work' : 'Purchase'}</span>${head0.kind === 'job' && head0.process ? html`<br><small>${head0.process}</small>` : ''}</td>
       <td><b class="mono">${baseCode}</b><br><small>${baseName}</small><br><small class="muted">${kids.length} colours${prices.length < kids.length ? `, ${kids.length - prices.length} without a price` : ''}</small></td>
       <td class="r"><button class="link" data-act="rt-grp" data-id="${g.key}" title="See colour-wise prices"><b>${range}</b> / ${unit}</button><br><small class="muted">${o ? 'hide colours ▴' : 'colour-wise ▾'}</small></td>
-      <td colspan="2"></td><td>${prices.length ? html`<span class="chip ok">In force</span>` : ''}${waiting ? html` <span class="chip warn">${waiting} waiting</span>` : ''}</td><td></td><td></td></tr>`;
+      <td>${froms.length ? froms.join(', ') : '–'}</td><td>open</td>
+      <td>${prices.length ? html`<span class="chip ok">In force</span>` : ''}${waiting ? html` <span class="chip warn">${waiting} waiting</span>` : ''}${refs.length ? html`<br><small>Ref ${refs.join(', ')}</small>` : ''}</td>
+      <td>${docs.map((x) => html`<button class="sm ghost" data-act="rt-view" data-id="${x.id}" title="${esc(x.file)}">${x.mime === 'application/pdf' ? 'PDF' : 'Image'}</button> `)}${d.propose && live.length ? html`<label class="sm" style="cursor:pointer" title="One quotation for all colours"><input type="file" data-rtquote="${live.map((r) => r.id).join(',')}" accept="image/*,application/pdf" hidden /><span class="link">+ attach</span></label>` : ''}</td>
+      <td>${g.rows.filter((r) => r.status === 'proposed').map((r) => d.approve && r.proposed_by !== uid() ? html`<button class="sm primary" data-act="rt-approve" data-id="${r.id}" title="${r.item_code}: ${money(r.rate)}">Approve ${r.colour_code ?? 'base'}</button> ` : r.proposed_by === uid() ? html`<small class="muted">someone else approves</small> ` : '')}</td></tr>`;
     if (!o) return [sum];
     const colTable = html`<tr class="rt-sub"><td></td><td colspan="8"><table class="mini"><thead><tr><th>Colour</th><th>Material</th><th class="r">Price</th><th>Price from</th><th>Comes from</th></tr></thead><tbody>${cols.map((c) => html`<tr><td><span class="chip neutral">${c.k.colour_code}</span></td><td><span class="mono">${c.k.code}</span> <small>${c.k.name}</small></td>
-      <td class="r"><b>${c.rate != null ? money(String(c.rate)) : '–'}</b>${c.rate != null ? ` / ${unit}` : ''}</td><td>${c.from ?? '–'}</td><td><small>${c.rate == null ? 'no rate' : c.own ? 'own colour rate' : 'base rate'}</small></td></tr>`)}</tbody></table></td></tr>`;
-    return [sum, colTable, ...g.rows.map((r) => rowOf(r, true))];
+      <td class="r"><b>${c.rate != null ? money(String(c.rate)) : '–'}</b>${c.rate != null ? ` / ${unit}` : ''}</td><td>${c.from ?? '–'}</td><td><small>${c.rate == null ? 'no rate' : c.own ? 'own colour rate' : 'base rate'}</small>${(() => { const w = waitOf(c.k.id) ?? (c.own ? undefined : waitOf(g.base)); return w ? html`<br><span class="chip warn">new ${money(w.rate)} from ${w.effective_from} waiting</span>` : ''; })()}</td></tr>`)}</tbody></table></td></tr>`;
+    return [sum, colTable];
   };
   const table = list.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Vendor</th><th>Kind</th><th>Material</th><th class="r">Rate</th><th>From</th><th>To</th><th>State</th><th>Quotation</th><th></th></tr></thead><tbody>${groups.flatMap(groupOf)}</tbody></table></div>` : html`<p class="empty">No rates match.</p>`;
   const vendorsFor = d.vendors.filter((v) => (st.newKind === 'job' ? v.is_subcontractor : v.is_vendor));
@@ -103,10 +111,11 @@ export async function ratesView(): Promise<Raw> {
 }
 
 const readFile = (f: File) => new Promise<string>((ok, bad) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.onerror = () => bad(r.error); r.readAsDataURL(f); });
-async function upload(rateId: string, f: File) {
+async function upload(rateIds: string, f: File) {
   if (f.size > rates.QUOTE_MAX) { toast('That file is over 3 MB. Take a smaller photo or scan', 'bad'); return; }
   const data = await readFile(f);
-  await act('Quotation attached', (c) => rates.attachQuote(c, { rateId, fileName: f.name, mime: f.type, dataBase64: data }));
+  // one quotation covering all colours is attached to each colour's rate
+  await act('Quotation attached', async (c) => { let last; for (const rateId of rateIds.split(',')) last = await rates.attachQuote(c, { rateId, fileName: f.name, mime: f.type, dataBase64: data }); return last; });
 }
 
 export async function onClick(t: HTMLElement): Promise<boolean> {
