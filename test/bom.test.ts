@@ -184,3 +184,16 @@ describe('new or edited BOM, used only after approval', () => {
     expect((await bom.getBom(w.pool, uid('md'), blank.id)).lines).toHaveLength(0);
   });
 });
+
+describe('taking a BOM back from approval', () => {
+  it('the maker takes a waiting version back to change it; others cannot', async () => {
+    const s = await w.as('md', (c) => bom.createStyle(c, { code: 'WD-01', name: 'Withdraw test', sizes: ['M'], colours: [{ code: 'BLK', name: 'Black' }] }));
+    await w.as('md', (c) => bom.createSkus(c, { styleId: s.id }));
+    const b = await w.as('md', (c) => bom.startBom(c, { styleId: s.id, blank: true }));
+    const sv = await w.as('md', (c) => bom.saveBomLines(c, { bomId: b.id, expectedRev: b.rev, lines: [{ itemId: blackFab, qty: '0.3' }] }));
+    const sub = await w.as('md', (c) => bom.submitBom(c, { bomId: b.id, expectedRev: sv.rev }));
+    await rejects(w.as('eng', (c) => bom.withdrawBom(c, { bomId: b.id, expectedRev: sub.rev })), 'Not permitted');
+    const back = await w.as('md', (c) => bom.withdrawBom(c, { bomId: b.id, expectedRev: sub.rev }));
+    expect(back.status).toBe('draft');
+  });
+});

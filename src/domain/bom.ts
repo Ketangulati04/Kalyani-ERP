@@ -227,7 +227,7 @@ export async function getStyle(db: Db, userId: string, id: string) {
   if (!style) throw notFound('Style');
   const skus = (await db.query(`SELECT k.id, k.code, k.size, k.colour_code, k.cup, i.id AS item_id, i.status, (SELECT code FROM sku_ean e WHERE e.sku_id=k.id AND e.kind='piece') AS ean_piece, (SELECT code FROM sku_ean e WHERE e.sku_id=k.id AND e.kind='box') AS ean_box FROM sku k JOIN item i ON i.id=k.item_id WHERE k.style_id=$1 ORDER BY k.colour_code, k.cup, array_position($2::text[], k.size)`, [id, style.sizes])).rows;
   const boms = (await db.query(
-    `SELECT b.id, b.version, b.status, b.created_at, b.approved_at, b.effective_from, b.return_reason, cu.display_name AS creator, au.display_name AS approver,
+    `SELECT b.id, b.version, b.status, b.created_at, b.approved_at, b.effective_from, b.return_reason, b.created_by, b.submitted_by, cu.display_name AS creator, au.display_name AS approver,
             (SELECT count(*) FROM bom_line l WHERE l.bom_id=b.id)::int AS n_lines
        FROM bom b LEFT JOIN app_user cu ON cu.id=b.created_by LEFT JOIN app_user au ON au.id=b.approved_by WHERE b.style_id=$1 ORDER BY b.version DESC`, [id])).rows;
   return { style, skus, boms };
@@ -451,6 +451,17 @@ export async function submitBom(ctx: Ctx, i: { bomId: string; expectedRev: numbe
   if (c.problems.length) throw badRequest(c.problems[0]);
   const u = (await ctx.db.query(`UPDATE bom SET status='submitted', submitted_by=$2, rev=rev+1 WHERE id=$1 RETURNING *`, [b.id, ctx.actor.id])).rows[0];
   await audit(ctx, { action: 'bom.submit', entityType: 'bom', entityId: b.id });
+  return u;
+}
+
+/** The person who made or sent a version takes it back from approval to change it. */
+export async function withdrawBom(ctx: Ctx, i: { bomId: string; expectedRev: number }) {
+  await assertCan(ctx.db, ctx.actor.id, 'bom.create', ANY);
+  const b = await loadBom(ctx.db, i.bomId, i.expectedRev);
+  if (b.status !== 'submitted') throw invalidState('Only a version waiting for approval can be taken back');
+  if (b.created_by !== ctx.actor.id && b.submitted_by !== ctx.actor.id) throw forbidden('Only the person who made or sent this version can take it back');
+  const u = (await ctx.db.query(`UPDATE bom SET status='draft', rev=rev+1 WHERE id=$1 RETURNING *`, [b.id])).rows[0];
+  await audit(ctx, { action: 'bom.withdraw', entityType: 'bom', entityId: b.id });
   return u;
 }
 
