@@ -4,7 +4,7 @@ import * as bom from '../src/domain/bom.js';
 import { can } from '../src/core/permissions.js';
 
 const ANY = { anySite: true } as const;
-type Ln = { section: string; itemId: string; qty: string; wastage: string; sizes: string[] | null; colours: string[] | null; cups: string[] | null; qbs: Record<string, string>; note: string; open: boolean };
+type Ln = { stage: string; job: boolean; jobProcess: string; jobInput: string; jobLoss: string; jobPartner: string; section: string; itemId: string; qty: string; wastage: string; sizes: string[] | null; colours: string[] | null; cups: string[] | null; qbs: Record<string, string>; note: string; open: boolean };
 type Pk = { skus: { skuId: string; qty: string }[]; mats: { itemId: string; qty: string }[] };
 const st = {
   tab: 'bom' as 'bom' | 'packs' | 'plan', // articles, their SKUs and barcodes are on the Finished goods screen
@@ -42,7 +42,8 @@ function syncLines() {
   ed.lines.forEach((l, i) => {
     const g = (k: string) => document.getElementById(`bl-${i}-${k}`) as HTMLInputElement | null;
     if (!g('qty')) return;
-    l.section = g('sec')?.value ?? l.section; l.itemId = g('item')?.value ?? l.itemId; l.qty = g('qty')!.value.trim(); l.wastage = g('waste')?.value.trim() ?? l.wastage; l.note = g('note')?.value.trim() ?? l.note;
+    l.section = g('sec')?.value ?? l.section; l.itemId = g('item')?.value ?? l.itemId;
+    if (g('job')) l.job = g('job')!.checked; if (g('jproc')) l.jobProcess = g('jproc')!.value.trim(); if (g('jin')) l.jobInput = g('jin')!.value; if (g('jloss')) l.jobLoss = g('jloss')!.value.trim(); if (g('jven')) l.jobPartner = g('jven')!.value; l.qty = g('qty')!.value.trim(); l.wastage = g('waste')?.value.trim() ?? l.wastage; l.note = g('note')?.value.trim() ?? l.note;
     const boxes = (kind: string) => [...document.querySelectorAll(`input[data-bl="${i}-${kind}"]`)] as HTMLInputElement[];
     const sz = boxes('sz'); if (sz.length) { const on = sz.filter((b) => b.checked).map((b) => b.value); l.sizes = on.length === sz.length ? null : on; }
     const co = boxes('co'); if (co.length) { const on = co.filter((b) => b.checked).map((b) => b.value); l.colours = on.length === co.length ? null : on; }
@@ -59,8 +60,8 @@ function syncPack() {
 }
 const syncPlan = () => document.querySelectorAll('input[data-plan]').forEach((e) => { const x = e as HTMLInputElement; st.plan[x.dataset.plan!] = x.value.trim(); });
 
-const toLn = (l: Record<string, unknown>): Ln => ({ section: l.section as string, itemId: l.item_id as string, qty: String(l.qty_t ?? l.qty), wastage: String(Number(l.wastage_pct)), sizes: (l.sizes as string[] | null)?.length ? (l.sizes as string[]) : null, colours: (l.colours as string[] | null)?.length ? (l.colours as string[]) : null, cups: (l.cups as string[] | null)?.length ? (l.cups as string[]) : null, qbs: Object.fromEntries(Object.entries((l.qty_by_size ?? {}) as Record<string, unknown>).map(([k, v]) => [k, String(v)])), note: (l.note as string) ?? '', open: false });
-const blank = (section = 'FABRIC'): Ln => ({ section, itemId: '', qty: '', wastage: '0', sizes: null, colours: null, cups: null, qbs: {}, note: '', open: true });
+const toLn = (l: Record<string, unknown>): Ln => ({ stage: (l.stage as string) ?? 'STITCHING', job: !!l.job_work, jobProcess: (l.job_process as string) ?? '', jobInput: (l.job_input_item_id as string) ?? '', jobLoss: String(Number(l.job_loss_pct ?? 0)), jobPartner: (l.job_partner_id as string) ?? '', section: l.section as string, itemId: l.item_id as string, qty: String(l.qty_t ?? l.qty), wastage: String(Number(l.wastage_pct)), sizes: (l.sizes as string[] | null)?.length ? (l.sizes as string[]) : null, colours: (l.colours as string[] | null)?.length ? (l.colours as string[]) : null, cups: (l.cups as string[] | null)?.length ? (l.cups as string[]) : null, qbs: Object.fromEntries(Object.entries((l.qty_by_size ?? {}) as Record<string, unknown>).map(([k, v]) => [k, String(v)])), note: (l.note as string) ?? '', open: false });
+const blank = (stage = 'CUTTING'): Ln => ({ stage, job: false, jobProcess: '', jobInput: '', jobLoss: '0', jobPartner: '', section: stage === 'CUTTING' ? 'FABRIC' : stage === 'PACKING' ? 'PACKING' : 'TRIM', itemId: '', qty: '', wastage: '0', sizes: null, colours: null, cups: null, qbs: {}, note: '', open: true });
 
 // ───────────── the view ─────────────
 export async function productsView(): Promise<Raw> {
@@ -75,9 +76,10 @@ export async function productsView(): Promise<Raw> {
     const items = (await db.query(`SELECT id, code, name, kind, stock_unit FROM item WHERE status='active' AND kind <> 'FG' ORDER BY code`)).rows as { id: string; code: string; name: string; kind: string; stock_unit: string }[];
     const allSkus = (await db.query(`SELECT k.id, k.code, k.size, k.colour_code, s.code AS style, i.status FROM sku k JOIN product_style s ON s.id=k.style_id JOIN item i ON i.id=k.item_id ORDER BY k.code`)).rows as { id: string; code: string; size: string; colour_code: string; style: string; status: string }[];
     const packs = await bom.listPacks(db, uid());
+    const jobbers = (await db.query(`SELECT id, name FROM partner WHERE is_subcontractor AND status='active' ORDER BY name`)).rows as { id: string; name: string }[];
     const overview = bm ? await bom.bomOverview(db, uid(), bm.bom.id) : [];
     const prev = bm && st.skuPrev && sel?.skus.some((k) => k.id === st.skuPrev) ? await bom.skuBom(db, uid(), { bomId: bm.bom.id, skuId: st.skuPrev }) : null;
-    return { styles, sel, bm, items, allSkus, packs, overview, prev, create: await can(db, uid(), 'bom.create', ANY), approve: await can(db, uid(), 'bom.approve', ANY) };
+    return { styles, sel, bm, items, allSkus, packs, overview, prev, jobbers, create: await can(db, uid(), 'bom.create', ANY), approve: await can(db, uid(), 'bom.approve', ANY) };
   });
   if (!d) return denied('Products and BOM', 'Styles, SKUs by size and colour, and what each piece is made of.', 'Your role cannot see products.');
   if (d.bm && ['draft'].includes(d.bm.bom.status) && d.create && (!st.ed || st.ed.bomId !== d.bm.bom.id)) st.ed = { bomId: d.bm.bom.id, rev: d.bm.bom.rev, lines: d.bm.lines.map(toLn), notes: d.bm.bom.notes ?? '' };
@@ -91,7 +93,7 @@ type D = NonNullable<Awaited<ReturnType<typeof loadType>>>;
 declare function loadType(): Promise<{
   styles: Awaited<ReturnType<typeof bom.listStyles>>; sel: Awaited<ReturnType<typeof bom.getStyle>> | null; bm: Awaited<ReturnType<typeof bom.getBom>> | null;
   items: { id: string; code: string; name: string; kind: string; stock_unit: string }[]; allSkus: { id: string; code: string; size: string; colour_code: string; style: string; status: string }[];
-  packs: Awaited<ReturnType<typeof bom.listPacks>>; overview: Awaited<ReturnType<typeof bom.bomOverview>>; prev: Awaited<ReturnType<typeof bom.skuBom>> | null; create: boolean; approve: boolean;
+  packs: Awaited<ReturnType<typeof bom.listPacks>>; jobbers: { id: string; name: string }[]; overview: Awaited<ReturnType<typeof bom.bomOverview>>; prev: Awaited<ReturnType<typeof bom.skuBom>> | null; create: boolean; approve: boolean;
 } | null>;
 
 const stylePicker = (d: D) => html`<label class="inline">Style <select id="bm-style" data-bm="style">${opts(d.styles.map((s) => ({ id: s.id, label: `${s.code} · ${s.name}` })), st.styleId)}</select></label>`;
@@ -105,16 +107,25 @@ function bomTab(d: D): Raw {
     ${d.sel.boms.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Version</th><th>Status</th><th class="r">Lines</th><th>Made by</th><th>Approved</th></tr></thead><tbody>${d.sel.boms.map((x) => html`<tr class="pick ${x.id === st.bomId ? 'on' : ''}" tabindex="0" data-act="bm-pick" data-id="${x.id}"><td>v${x.version}</td><td>${bChip(x.status)}</td><td class="r">${x.n_lines}</td><td>${x.creator ?? ''}</td><td>${x.approved_at ? html`${dateOnly(String(x.effective_from ?? '').slice(0, 10))} by ${x.approver}` : x.return_reason ? html`<span class="warn-t">returned: ${x.return_reason}</span>` : '–'}</td></tr>`)}</tbody></table></div>` : html`<p class="empty">${d.sel.skus.length ? 'No BOM yet.' : 'Create the SKUs on the first tab before starting a BOM.'}</p>`}</section>`;
   if (!b || !d.bm) return html`<div class="card">${stylePicker(d)}</div>${versions}`;
   const editable = b.status === 'draft' && d.create && st.ed;
-  const itemsFor = (sec: string, cur: string) => d.items.filter((i) => i.kind === sec || i.id === cur);
+  const STAGE_KINDS: Record<string, string[] | null> = { CUTTING: ['FABRIC'], STITCHING: null, PACKING: ['PACKING'] };
+  const itemsFor = (stage: string, cur: string) => d.items.filter((i) => i.id === cur || (STAGE_KINDS[stage] ? STAGE_KINDS[stage]!.includes(i.kind) : !['PACKING'].includes(i.kind)));
+  const PROCESSES = ['Dyeing', 'Printing', 'Bleaching', 'Compacting', 'Peach finish', 'Laminating', 'Moulding', 'Embroidery', 'Cutting', 'Stitching'];
   const lineRow = (l: Ln, i: number) => {
-    const it = d.items.find((x) => x.id === l.itemId);
+    const it = d.items.find((x) => x.id === l.itemId); const inp = d.items.find((x) => x.id === l.jobInput);
     const sum = `${l.sizes ? l.sizes.join(' ') : 'All sizes'} · ${l.colours ? l.colours.join(' ') : 'All colours'}${cups.length ? ' · ' + (l.cups ? 'cup ' + l.cups.join(' ') : 'all cups') : ''}${Object.keys(l.qbs).length ? ' · size quantities' : ''}`;
-    return html`<tr><td><select id="bl-${i}-sec" data-bm="sec" aria-label="Section">${opts(Object.entries(SECTION_LABEL).map(([k, v]) => ({ id: k, label: v })), l.section)}</select></td>
-      <td><select id="bl-${i}-item" aria-label="Material">${opts(itemsFor(l.section, l.itemId).map((x) => ({ id: x.id, label: `${x.code} · ${x.name}` })), l.itemId, 'Choose material…')}</select></td>
+    const per = Number(l.qty) * (1 + Number(l.wastage || 0) / 100); const loss = Number(l.jobLoss || 0);
+    return html`<tr><td><select id="bl-${i}-item" data-bm="item" aria-label="Material">${opts(itemsFor(l.stage, l.itemId).map((x) => ({ id: x.id, label: `${x.code} · ${x.name}` })), l.itemId, 'Choose material…')}</select></td>
       <td class="r"><input id="bl-${i}-qty" class="num" inputmode="decimal" value="${l.qty}" aria-label="Quantity per piece" /> <small>${it?.stock_unit ?? ''}</small></td>
       <td class="r"><input id="bl-${i}-waste" class="num" inputmode="decimal" value="${l.wastage}" aria-label="Wastage percent" /></td>
+      <td><label class="chk"><input type="checkbox" id="bl-${i}-job" data-bm="job" ${l.job ? raw('checked') : ''} /> Sub-contract</label></td>
       <td><button type="button" class="link" data-act="bm-lopen" data-id="${i}">${l.open ? 'hide' : sum}</button></td>
       <td><button type="button" class="ghost" data-act="bm-ldel" data-id="${i}" aria-label="Remove line">✕</button></td></tr>
+      ${l.job ? html`<tr class="sub-row job-row"><td colspan="6"><div class="job-grid">
+        <label>Process<input id="bl-${i}-jproc" list="bm-procs" value="${l.jobProcess}" placeholder="Dyeing, printing…" /></label>
+        <label>Input item sent to the job worker<select id="bl-${i}-jin" data-bm="jin">${opts(d.items.filter((x) => x.id !== l.itemId).map((x) => ({ id: x.id, label: `${x.code} · ${x.name}` })), l.jobInput, 'Choose input…')}</select></label>
+        <label>Shrinkage / wastage in job work (%)<input id="bl-${i}-jloss" class="num" inputmode="decimal" value="${l.jobLoss}" /></label>
+        <label>Job worker <small>(optional)</small><select id="bl-${i}-jven">${opts(d.jobbers.map((v) => ({ id: v.id, label: v.name })), l.jobPartner, 'Any')}</select></label></div>
+        <p class="note">${inp && per > 0 && loss < 90 ? `Send ${(per / (1 - loss / 100)).toFixed(4)} ${inp.stock_unit} of ${inp.code} per piece to get ${per.toFixed(4)} ${it?.stock_unit ?? ''} of ${it?.code ?? 'this item'} back (input = output ÷ (1 − ${loss}%)).` : 'Pick the input item: we send it to the job worker and get this line’s item back.'}</p></td></tr>` : ''}
       ${l.open ? html`<tr class="sub-row"><td colspan="6"><div class="grid2">
         <div><b>Sizes this line applies to</b><div class="row wrap">${sizes.map((z) => html`<label class="chk"><input type="checkbox" data-bl="${i}-sz" value="${z}" ${!l.sizes || l.sizes.includes(z) ? raw('checked') : ''} /> ${z}</label>`)}</div></div>
         <div><b>Colours this line applies to</b><div class="row wrap">${cols.map((c) => html`<label class="chk"><input type="checkbox" data-bl="${i}-co" value="${c.code}" ${!l.colours || l.colours.includes(c.code) ? raw('checked') : ''} /> ${c.code}</label>`)}</div></div></div>
@@ -123,14 +134,19 @@ function bomTab(d: D): Raw {
         <div class="row wrap">${sizes.map((z) => html`<label class="chk">${z} <input class="num" inputmode="decimal" data-bq="${i}" data-size="${z}" value="${l.qbs[z] ?? ''}" aria-label="Quantity for size ${z}" /></label>`)}</div>
         <label>Note<input id="bl-${i}-note" value="${l.note}" placeholder="e.g. cut width 150 cm" /></label></td></tr>` : ''}`;
   };
-  const roStatic = html`<div class="scroll"><table class="mini"><thead><tr><th>Section</th><th>Material</th><th class="r">Per piece</th><th class="r">Waste %</th><th>Applies to</th></tr></thead><tbody>${d.bm.lines.map((l) => html`<tr><td>${SECTION_LABEL[l.section]}</td><td><span class="mono">${l.item_code}</span> ${l.item_name}</td><td class="r">${qty(l.qty_t)} ${l.unit}${l.qty_by_size && Object.keys(l.qty_by_size).length ? html`<br /><small>${Object.entries(l.qty_by_size as Record<string, string>).map(([k, v]) => `${k}: ${qty(String(v))}`).join(' · ')}</small>` : ''}</td><td class="r">${Number(l.wastage_pct)}</td><td>${(l.sizes?.length ? l.sizes.join(' ') : 'All sizes')} · ${(l.colours?.length ? l.colours.join(' ') : 'All colours')}${l.note ? html`<br /><small>${l.note}</small>` : ''}</td></tr>`)}</tbody></table></div>`;
+  const STAGE_HINT: Record<string, string> = { CUTTING: 'Fabric cut for one piece: body, lining, gusset…', STITCHING: 'What goes in while stitching: elastic, cups, hooks, thread, labels…', PACKING: 'Box, polybag, tags, carton share per piece…' };
+  const stageBlock = (stage: string, body: Raw) => html`<div class="stage-block"><div class="row between"><h3>${bom.STAGE_LABEL[stage as bom.Stage]}</h3>${editable ? html`<button class="sm" data-act="bm-ladd" data-id="${stage}">+ Add ${stage === 'CUTTING' ? 'fabric' : stage === 'PACKING' ? 'packing item' : 'material'}</button>` : ''}</div><p class="sub">${STAGE_HINT[stage]}</p>${body}</div>`;
+  const jobText = (l: Record<string, any>) => (l.job_work ? html`<br /><span class="chip warn">sub-contract${l.job_process ? ' · ' + l.job_process : ''}</span> <small>send ${l.input_code} · ${Number(l.job_loss_pct)}% loss${l.job_partner ? ' · ' + l.job_partner : ''}</small>` : ''); // eslint-disable-line @typescript-eslint/no-explicit-any
+  const roStatic = html`${bom.STAGES.map((stg) => { const ls = d.bm!.lines.filter((l) => (l.stage ?? 'STITCHING') === stg); return stageBlock(stg, ls.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Material</th><th class="r">Per piece</th><th class="r">Waste %</th><th>Applies to</th></tr></thead><tbody>${ls.map((l) => html`<tr><td><span class="mono">${l.item_code}</span> ${l.item_name}${jobText(l)}</td><td class="r">${qty(l.qty_t)} ${l.unit}${l.qty_by_size && Object.keys(l.qty_by_size).length ? html`<br /><small>${Object.entries(l.qty_by_size as Record<string, string>).map(([k, v]) => `${k}: ${qty(String(v))}`).join(' · ')}</small>` : ''}</td><td class="r">${Number(l.wastage_pct)}</td><td>${(l.sizes?.length ? l.sizes.join(' ') : 'All sizes')} · ${(l.colours?.length ? l.colours.join(' ') : 'All colours')}${l.note ? html`<br /><small>${l.note}</small>` : ''}</td></tr>`)}</tbody></table></div>` : html`<p class="empty">Nothing at this stage.</p>`); })}`;
   const status = b.status;
   const actions = html`<div class="row">
-    ${editable ? html`<button class="primary" data-act="bm-save">Save</button><button data-act="bm-ladd">Add a line</button><button data-act="bm-submit">Save and send for approval</button><button class="ghost" data-act="bm-discard">Discard draft</button>` : ''}
+    ${editable ? html`<button class="primary" data-act="bm-save">Save</button><button data-act="bm-submit">Save and send for approval</button><button class="ghost" data-act="bm-discard">Discard draft</button>` : ''}
     ${status === 'submitted' && d.approve ? html`<button class="primary" data-act="bm-approve">Approve</button><input id="bm-reason" placeholder="Reason (to return)" aria-label="Reason" /><button data-act="bm-return">Return</button>` : ''}
     ${status === 'submitted' && !d.approve ? html`<span class="note">Waiting for an approver. The person who made or sent it cannot approve it.</span>` : ''}
     ${d.create && status === 'active' && !open ? html`<button data-act="bm-start">Start a new version from this</button>` : ''}</div>`;
-  const editor = editable ? html`<div class="scroll"><table class="mini bl"><thead><tr><th>Section</th><th>Material</th><th class="r">Per piece</th><th class="r">Waste %</th><th>Applies to</th><th></th></tr></thead><tbody>${st.ed!.lines.length ? st.ed!.lines.map(lineRow) : html`<tr><td colspan="6" class="empty">No lines yet. Press “Add a line”.</td></tr>`}</tbody></table></div><label>Notes<input id="bl-notes" value="${st.ed!.notes}" /></label>` : roStatic;
+  const editor = editable ? html`<datalist id="bm-procs">${PROCESSES.map((p) => html`<option value="${p}"></option>`)}</datalist>${bom.STAGES.map((stg) => { const idx = st.ed!.lines.map((l, i) => [l, i] as const).filter(([l]) => l.stage === stg);
+      return stageBlock(stg, idx.length ? html`<div class="scroll"><table class="mini bl"><thead><tr><th>Material</th><th class="r">Per piece</th><th class="r">Waste %</th><th>Job work</th><th>Applies to</th><th></th></tr></thead><tbody>${idx.map(([l, i]) => lineRow(l, i))}</tbody></table></div>` : html`<p class="empty">Nothing yet.</p>`); })}
+    <label>Notes<input id="bl-notes" value="${st.ed!.notes}" /></label>` : roStatic;
   const ov = d.overview;
   const prev = d.prev;
   return html`<div class="card">${stylePicker(d)}</div>${versions}
@@ -140,7 +156,7 @@ function bomTab(d: D): Raw {
     ${editor}${actions}</section>
   <section class="card"><h2>What each SKU needs</h2><p class="sub">Every size and colour gets the lines that apply to it. Cost uses the cheapest approved vendor price.</p>
     <div class="scroll"><table class="mini"><thead><tr><th>SKU</th><th class="r">Lines</th><th class="r">Material cost per piece</th><th></th></tr></thead><tbody>${ov.map((o) => html`<tr class="pick ${o.id === st.skuPrev ? 'on' : ''}" tabindex="0" data-act="bm-prev" data-id="${o.id}"><td class="mono">${o.code}</td><td class="r">${o.lines === 0 ? html`<span class="chip bad">none</span>` : o.lines}</td><td class="r">${rs(o.cost)}</td><td>${o.unpriced ? html`<small class="warn-t">${o.unpriced} without a price</small>` : ''}</td></tr>`)}</tbody></table></div>
-    ${prev ? html`<h3>${prev.sku.code}</h3><div class="scroll"><table class="mini"><thead><tr><th>Material</th><th class="r">Net</th><th class="r">Waste</th><th class="r">Gross</th><th class="r">Rate</th><th class="r">Cost</th></tr></thead><tbody>${prev.lines.map((l) => html`<tr><td><span class="mono">${l.item_code}</span> ${l.item_name}${l.size_specific ? html` <small>(size quantity)</small>` : ''}</td><td class="r">${l.net} ${l.unit}</td><td class="r">${l.wastage_pct}%</td><td class="r">${l.gross}</td><td class="r">${rs(l.rate)}</td><td class="r">${rs(l.cost)}</td></tr>`)}</tbody><tfoot><tr><td colspan="5"><b>Total per piece</b></td><td class="r"><b>${rs(prev.cost)}</b></td></tr></tfoot></table></div>` : html`<p class="note">Click a SKU to see its materials.</p>`}</section>
+    ${prev ? html`<h3>${prev.sku.code}</h3><div class="scroll"><table class="mini"><thead><tr><th>Material</th><th class="r">Net</th><th class="r">Waste</th><th class="r">Gross</th><th class="r">Rate</th><th class="r">Cost</th></tr></thead><tbody>${prev.lines.map((l) => html`<tr><td><small class="muted">${l.stage === 'CUTTING' ? 'Cutting' : l.stage === 'PACKING' ? 'Packing' : 'Stitching'}</small> <span class="mono">${l.item_code}</span> ${l.item_name}${l.size_specific ? html` <small>(size quantity)</small>` : ''}${l.job ? html`<br /><small class="warn-t">sub-contract${l.job.process ? ' · ' + l.job.process : ''}: send ${l.job.input_qty} of ${l.job.input_code} (${l.job.loss_pct}% loss)</small>` : ''}</td><td class="r">${l.net} ${l.unit}</td><td class="r">${l.wastage_pct}%</td><td class="r">${l.gross}</td><td class="r">${rs(l.rate)}</td><td class="r">${rs(l.cost)}</td></tr>`)}</tbody><tfoot><tr><td colspan="5"><b>Total per piece</b></td><td class="r"><b>${rs(prev.cost)}</b></td></tr></tfoot></table></div>` : html`<p class="note">Click a SKU to see its materials.</p>`}</section>
   ${d.bm.history.length ? html`<section class="card"><h3>History</h3><ul class="plain">${d.bm.history.map((h) => html`<li>${when(h.at)} · ${h.action.replace('bom.', '')} · ${h.who ?? ''}${h.reason ? ` · ${h.reason}` : ''}</li>`)}</ul></section>` : ''}`;
 }
 
@@ -177,7 +193,7 @@ function planTab(d: D): Raw {
     <div class="scroll"><table class="mini"><thead><tr><th>Colour</th>${sizes.map((z) => html`<th class="r">${z}</th>`)}</tr></thead><tbody>${cols.map((c) => html`<tr><td><b class="mono">${c.code}</b></td>${sizes.map((z) => { const k = byKey.get(`${c.code}|${z}`); return k ? html`<td class="r"><input class="num" inputmode="numeric" data-plan="${k.id}" value="${st.plan[k.id] ?? ''}" aria-label="Pieces of ${k.code}" /></td>` : html`<td class="r">–</td>`; })}</tr>`)}</tbody></table></div>
     <div class="row"><button class="primary" data-act="bm-calc">Work it out</button><button class="ghost" data-act="bm-clear">Clear</button></div></section>
   ${r ? html`<section class="card"><h2>${r.pieces.toLocaleString('en-IN')} pieces need</h2><p class="sub">${r.short_items ? `${r.short_items} material${r.short_items > 1 ? 's' : ''} short. Estimated cost to buy the shortage ${rs(r.buy_cost)}.` : 'Everything is covered by stock and orders.'}</p>
-    <div class="scroll"><table class="mini"><thead><tr><th>Material</th><th class="r">Required</th><th class="r">In stock</th><th class="r">On order</th><th class="r">Short</th><th class="r">Buy cost</th></tr></thead><tbody>${r.rows.map((x) => html`<tr><td><span class="mono">${x.code}</span> ${x.name}</td><td class="r">${qty(String(x.required))} ${x.unit}</td><td class="r">${qty(String(x.in_stock))}</td><td class="r">${qty(String(x.on_order))}</td><td class="r ${x.short > 0 ? 'bad-t' : ''}">${x.short > 0 ? qty(String(x.short)) : '–'}</td><td class="r">${x.short > 0 ? rs(x.buy_cost) : '–'}${x.short > 0 && x.rate == null ? html` <small class="warn-t">no price</small>` : ''}</td></tr>`)}</tbody></table></div></section>` : ''}`;
+    <div class="scroll"><table class="mini"><thead><tr><th>Material</th><th class="r">Required</th><th class="r">In stock</th><th class="r">On order</th><th class="r">Short</th><th class="r">Buy cost</th></tr></thead><tbody>${r.rows.map((x) => html`<tr><td><small class="muted">${x.stage === 'CUTTING' ? 'Cutting' : x.stage === 'PACKING' ? 'Packing' : 'Stitching'}</small> <span class="mono">${x.code}</span> ${x.name}${x.job ? html`<br /><small class="warn-t">from job work${x.job.process ? ' (' + x.job.process + ')' : ''}: send ${x.job.input_code}, not bought</small>` : x.for_job.length ? html`<br /><small>sent for job work to make ${x.for_job.join(', ')}</small>` : ''}</td><td class="r">${qty(String(x.required))} ${x.unit}</td><td class="r">${qty(String(x.in_stock))}</td><td class="r">${qty(String(x.on_order))}</td><td class="r ${x.short > 0 ? 'bad-t' : ''}">${x.short > 0 ? qty(String(x.short)) : '–'}</td><td class="r">${x.short > 0 ? rs(x.buy_cost) : '–'}${x.short > 0 && x.rate == null ? html` <small class="warn-t">no price</small>` : ''}</td></tr>`)}</tbody></table></div></section>` : ''}`;
 }
 
 // ───────────── events ─────────────
@@ -203,12 +219,12 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
     case 'bm-start': { const r = await act('New BOM version started', (c) => bom.startBom(c, { styleId: st.styleId })); if (r) { st.bomId = r.id; fresh(); await R.render(); } return true; }
     case 'bm-pick': st.bomId = id; st.skuPrev = ''; fresh(); return done();
     case 'bm-prev': st.skuPrev = st.skuPrev === id ? '' : id; return done();
-    case 'bm-ladd': if (ed) { ed.lines.forEach((l) => (l.open = false)); ed.lines.push(blank()); } return done();
+    case 'bm-ladd': if (ed) { ed.lines.forEach((l) => (l.open = false)); ed.lines.push(blank(id || 'CUTTING')); } return done();
     case 'bm-ldel': if (ed) ed.lines.splice(Number(id), 1); return done();
     case 'bm-lopen': if (ed) ed.lines[Number(id)].open = !ed.lines[Number(id)].open; return done();
     case 'bm-save': case 'bm-submit': {
       if (!ed) return true;
-      const lines = ed.lines.map((l) => ({ section: l.section as bom.Section, itemId: l.itemId, qty: l.qty, wastagePct: l.wastage || '0', sizes: l.sizes, colours: l.colours, cups: l.cups, qtyBySize: l.qbs, note: l.note || undefined }));
+      const lines = ed.lines.map((l) => ({ stage: l.stage as bom.Stage, jobWork: l.job, jobProcess: l.jobProcess, jobInputItemId: l.jobInput || null, jobLossPct: l.jobLoss || '0', jobPartnerId: l.jobPartner || null, itemId: l.itemId, qty: l.qty, wastagePct: l.wastage || '0', sizes: l.sizes, colours: l.colours, cups: l.cups, qtyBySize: l.qbs, note: l.note || undefined }));
       const saved = await act('BOM saved', (c) => bom.saveBomLines(c, { bomId: ed.bomId, expectedRev: ed.rev, lines, notes: ed.notes || undefined }));
       if (!saved) return true;
       if (a === 'bm-submit') { const rv = await read(async (db) => (await db.query('SELECT rev FROM bom WHERE id=$1', [ed.bomId])).rows[0].rev as number); await act('Sent for approval', (c) => bom.submitBom(c, { bomId: ed.bomId, expectedRev: rv })); }
@@ -273,7 +289,7 @@ export async function onSubmit(form: string, f?: HTMLElement): Promise<boolean> 
 
 export async function onChange(t: HTMLInputElement): Promise<boolean> {
   if (t.id === 'bm-style') { syncLines(); syncPack(); st.styleId = t.value; st.bomId = ''; st.skuPrev = ''; st.pickCells.clear(); st.planRes = null; st.plan = {}; fresh(); await R.render(); return true; }
-  if (t.dataset.bm === 'sec') { syncLines(); const i = Number(t.id.split('-')[1]); if (st.ed) st.ed.lines[i].itemId = ''; await R.render(); return true; }
+  if (t.dataset.bm === 'job' || t.dataset.bm === 'jin' || t.dataset.bm === 'item') { syncLines(); await R.render(); return true; }
   return false;
 }
 

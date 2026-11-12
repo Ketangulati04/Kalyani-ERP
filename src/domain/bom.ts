@@ -15,7 +15,16 @@ const ANY = { anySite: true } as const;
 export const SECTIONS = ['FABRIC', 'TRIM', 'CUP', 'PACKING', 'PROCESS', 'WIP'] as const;
 export type Section = (typeof SECTIONS)[number];
 export type Colour = { code: string; name: string };
-export type LineInput = { section: Section; itemId: string; qty: string; wastagePct?: string; sizes?: string[] | null; colours?: string[] | null; cups?: string[] | null; qtyBySize?: Record<string, string>; note?: string };
+export const STAGES = ['CUTTING', 'STITCHING', 'PACKING'] as const;
+export type Stage = (typeof STAGES)[number];
+export const STAGE_LABEL: Record<Stage, string> = { CUTTING: 'Cutting · fabric BOM', STITCHING: 'Stitching · material BOM', PACKING: 'Packing · packing BOM' };
+/** Where a material is used when the stage is not given: fabric is cut, packing goes in packing, the rest is stitched in. */
+export const stageOf = (kind: string): Stage => (kind === 'FABRIC' ? 'CUTTING' : kind === 'PACKING' ? 'PACKING' : 'STITCHING');
+const sectionOf = (kind: string): Section => ((SECTIONS as readonly string[]).includes(kind) ? kind as Section : 'TRIM');
+/** Input sent to a job worker for one unit of output: output ÷ (1 − loss %). */
+export const jobInput = (output: number, lossPct: number) => r4(output / (1 - lossPct / 100));
+export type JobWork = { jobWork?: boolean; jobProcess?: string; jobInputItemId?: string | null; jobLossPct?: string; jobPartnerId?: string | null };
+export type LineInput = JobWork & { stage?: Stage; section?: Section; itemId: string; qty: string; wastagePct?: string; sizes?: string[] | null; colours?: string[] | null; cups?: string[] | null; qtyBySize?: Record<string, string>; note?: string };
 
 const NUM = /^\d+(\.\d{1,4})?$/;
 const num = (v: unknown) => Number(v);
@@ -229,12 +238,13 @@ export async function getBom(db: Db, userId: string, id: string) {
     `SELECT b.*, cu.display_name AS creator, au.display_name AS approver, su.display_name AS submitter FROM bom b LEFT JOIN app_user cu ON cu.id=b.created_by LEFT JOIN app_user au ON au.id=b.approved_by LEFT JOIN app_user su ON su.id=b.submitted_by WHERE b.id=$1`, [id])).rows[0];
   if (!bom) throw notFound('BOM');
   const lines = (await db.query(
-    `SELECT l.*, qty::text AS qty_t, i.code AS item_code, i.name AS item_name, i.kind AS item_kind FROM bom_line l JOIN item i ON i.id=l.item_id WHERE l.bom_id=$1 ORDER BY l.line_no`, [id])).rows;
+    `SELECT l.*, qty::text AS qty_t, i.code AS item_code, i.name AS item_name, i.kind AS item_kind, ji.code AS input_code, ji.name AS input_name, ji.stock_unit AS input_unit, jp.name AS job_partner
+       FROM bom_line l JOIN item i ON i.id=l.item_id LEFT JOIN item ji ON ji.id=l.job_input_item_id LEFT JOIN partner jp ON jp.id=l.job_partner_id WHERE l.bom_id=$1 ORDER BY array_position(ARRAY['CUTTING','STITCHING','PACKING'], l.stage), l.line_no`, [id])).rows;
   const history = (await db.query(`SELECT a.at, a.action, a.reason, u.display_name AS who FROM audit_log a LEFT JOIN app_user u ON u.id=a.actor_id WHERE a.entity_type='bom' AND a.entity_id=$1 ORDER BY a.id DESC LIMIT 15`, [id])).rows;
   return { bom, lines, history };
 }
 
-type BomLineRow = { id: string; line_no: number; section: string; item_id: string; qty: string; unit: string; wastage_pct: string; sizes: string[] | null; colours: string[] | null; cups?: string[] | null; qty_by_size: Record<string, string>; note: string | null };
+type BomLineRow = { id: string; line_no: number; section: string; stage?: string; job_work?: boolean; job_process?: string | null; job_input_item_id?: string | null; job_loss_pct?: string; job_partner_id?: string | null; item_id: string; qty: string; unit: string; wastage_pct: string; sizes: string[] | null; colours: string[] | null; cups?: string[] | null; qty_by_size: Record<string, string>; note: string | null };
 /** Does a BOM line apply to this size, colour and cup? A line with no list applies to all of them. */
 export const applies = (l: Pick<BomLineRow, 'sizes' | 'colours' | 'cups'>, size: string, colour: string, cup = '') => (!l.sizes?.length || l.sizes.includes(size)) && (!l.colours?.length || l.colours.includes(colour)) && (!l.cups?.length || l.cups.includes(cup));
 export const lineQty = (l: Pick<BomLineRow, 'qty' | 'qty_by_size' | 'wastage_pct'>, size: string) => {
@@ -257,11 +267,14 @@ export async function skuBom(db: Db, userId: string, i: { bomId: string; skuId: 
   await assertCan(db, userId, 'bom.view', ANY);
   const b = (await db.query('SELECT * FROM bom WHERE id=$1', [i.bomId])).rows[0]; if (!b) throw notFound('BOM');
   const k = (await db.query('SELECT * FROM sku WHERE id=$1 AND style_id=$2', [i.skuId, b.style_id])).rows[0]; if (!k) throw notFound('SKU');
-  const lines = (await db.query(`SELECT l.*, i.code AS item_code, i.name AS item_name FROM bom_line l JOIN item i ON i.id=l.item_id WHERE l.bom_id=$1 ORDER BY l.line_no`, [i.bomId])).rows as (BomLineRow & { item_code: string; item_name: string })[];
-  const rates = await bestRates(db, lines.map((l) => l.item_id));
+  const lines = (await db.query(`SELECT l.*, i.code AS item_code, i.name AS item_name, ji.code AS input_code FROM bom_line l JOIN item i ON i.id=l.item_id LEFT JOIN item ji ON ji.id=l.job_input_item_id WHERE l.bom_id=$1 ORDER BY array_position(ARRAY['CUTTING','STITCHING','PACKING'], l.stage), l.line_no`, [i.bomId])).rows as (BomLineRow & { item_code: string; item_name: string; input_code: string | null })[];
+  const rates = await bestRates(db, lines.flatMap((l) => [l.item_id, ...(l.job_input_item_id ? [l.job_input_item_id] : [])]));
   const out = lines.filter((l) => applies(l, k.size, k.colour_code, k.cup)).map((l) => {
     const q = lineQty(l, k.size); const rate = rates.get(l.item_id) ?? null;
-    return { line_no: l.line_no, section: l.section, item_id: l.item_id, item_code: l.item_code, item_name: l.item_name, unit: l.unit, net: q.net, wastage_pct: num(l.wastage_pct), gross: q.gross, rate, cost: rate == null ? null : r2(q.gross * rate), size_specific: l.qty_by_size?.[k.size] != null, note: l.note };
+    const job = l.job_work && l.job_input_item_id ? { process: l.job_process ?? null, input_code: l.input_code, input_qty: jobInput(q.gross, num(l.job_loss_pct)), loss_pct: num(l.job_loss_pct) } : null;
+    // a job-worked line is costed on the input bought (its job-work charge is not added here)
+    const costRate = job ? rates.get(l.job_input_item_id!) ?? null : rate;
+    return { line_no: l.line_no, stage: l.stage ?? stageOf(l.section), section: l.section, item_id: l.item_id, item_code: l.item_code, item_name: l.item_name, unit: l.unit, net: q.net, wastage_pct: num(l.wastage_pct), gross: q.gross, rate: costRate, cost: costRate == null ? null : r2((job ? job.input_qty : q.gross) * costRate), size_specific: l.qty_by_size?.[k.size] != null, note: l.note, job };
   });
   return { sku: k, lines: out, cost: r2(out.reduce((a, l) => a + (l.cost ?? 0), 0)), unpriced: out.filter((l) => l.cost == null).length };
 }
@@ -272,11 +285,12 @@ export async function bomOverview(db: Db, userId: string, bomId: string) {
   const b = (await db.query('SELECT * FROM bom WHERE id=$1', [bomId])).rows[0]; if (!b) throw notFound('BOM');
   const skus = (await db.query('SELECT * FROM sku WHERE style_id=$1 ORDER BY colour_code, code', [b.style_id])).rows;
   const lines = (await db.query('SELECT * FROM bom_line WHERE bom_id=$1', [bomId])).rows as BomLineRow[];
-  const rates = await bestRates(db, lines.map((l) => l.item_id));
+  const rates = await bestRates(db, lines.flatMap((l) => [l.item_id, ...(l.job_input_item_id ? [l.job_input_item_id] : [])]));
+  const buyOf = (l: BomLineRow) => (l.job_work && l.job_input_item_id ? l.job_input_item_id : l.item_id);
   return skus.map((k) => {
     const mine = lines.filter((l) => applies(l, k.size, k.colour_code, k.cup));
-    const cost = mine.reduce((a, l) => a + (rates.has(l.item_id) ? lineQty(l, k.size).gross * rates.get(l.item_id)! : 0), 0);
-    return { id: k.id, code: k.code, size: k.size, colour: k.colour_code, lines: mine.length, cost: r2(cost), unpriced: mine.filter((l) => !rates.has(l.item_id)).length };
+    const cost = mine.reduce((a, l) => { const g = lineQty(l, k.size).gross; const q = l.job_work ? jobInput(g, num(l.job_loss_pct)) : g; return a + (rates.has(buyOf(l)) ? q * rates.get(buyOf(l))! : 0); }, 0);
+    return { id: k.id, code: k.code, size: k.size, colour: k.colour_code, lines: mine.length, cost: r2(cost), unpriced: mine.filter((l) => !rates.has(buyOf(l))).length };
   });
 }
 
@@ -288,15 +302,21 @@ export async function requirements(db: Db, userId: string, i: { bomId: string; p
   if (!plan.length) throw badRequest('Enter how many pieces of at least one SKU');
   if (plan.some((p) => !Number.isFinite(p.qty) || p.qty > 10_000_000)) throw badRequest('Pieces: a positive number');
   const skus = (await db.query('SELECT * FROM sku WHERE style_id=$1', [b.style_id])).rows;
-  const lines = (await db.query(`SELECT l.*, i.code AS item_code, i.name AS item_name FROM bom_line l JOIN item i ON i.id=l.item_id WHERE l.bom_id=$1`, [i.bomId])).rows as (BomLineRow & { item_code: string; item_name: string })[];
-  const need = new Map<string, { item_id: string; code: string; name: string; unit: string; section: string; required: number; skus: Set<string> }>();
+  const lines = (await db.query(`SELECT l.*, i.code AS item_code, i.name AS item_name, ji.code AS input_code, ji.name AS input_name, ji.stock_unit AS input_unit FROM bom_line l JOIN item i ON i.id=l.item_id LEFT JOIN item ji ON ji.id=l.job_input_item_id WHERE l.bom_id=$1`, [i.bomId])).rows as (BomLineRow & { item_code: string; item_name: string; input_code: string | null; input_name: string | null; input_unit: string | null })[];
+  const need = new Map<string, { item_id: string; code: string; name: string; unit: string; section: string; stage: string; required: number; skus: Set<string>; job: { process: string | null; input_code: string; loss_pct: number } | null; for_job: string[] }>();
   let pieces = 0;
   for (const p of plan) {
     const k = skus.find((x) => x.id === p.skuId); if (!k) throw notFound('SKU');
     pieces += p.qty;
     for (const l of lines.filter((x) => applies(x, k.size, k.colour_code, k.cup))) {
-      const e = need.get(l.item_id) ?? { item_id: l.item_id, code: l.item_code, name: l.item_name, unit: l.unit, section: l.section, required: 0, skus: new Set<string>() };
-      e.required += lineQty(l, k.size).gross * p.qty; e.skus.add(k.code); need.set(l.item_id, e);
+      const g = lineQty(l, k.size).gross * p.qty; const stage = l.stage ?? stageOf(l.section);
+      const e = need.get(l.item_id) ?? { item_id: l.item_id, code: l.item_code, name: l.item_name, unit: l.unit, section: l.section, stage, required: 0, skus: new Set<string>(), job: null, for_job: [] };
+      e.required += g; e.skus.add(k.code); need.set(l.item_id, e);
+      if (l.job_work && l.job_input_item_id) {
+        e.job = { process: l.job_process ?? null, input_code: l.input_code!, loss_pct: num(l.job_loss_pct) };
+        const x = need.get(l.job_input_item_id) ?? { item_id: l.job_input_item_id, code: l.input_code!, name: l.input_name!, unit: l.input_unit!, section: l.section, stage, required: 0, skus: new Set<string>(), job: null, for_job: [] };
+        x.required += jobInput(g, num(l.job_loss_pct)); x.skus.add(k.code); if (!x.for_job.includes(l.item_code)) x.for_job.push(l.item_code); need.set(l.job_input_item_id, x);
+      }
     }
   }
   const ids = [...need.keys()];
@@ -309,9 +329,11 @@ export async function requirements(db: Db, userId: string, i: { bomId: string; p
   const rows = [...need.values()].map((e) => {
     const required = r4(e.required), have = r4(stock.get(e.item_id) ?? 0), ordered = r4(onOrder.get(e.item_id) ?? 0);
     const short = Math.max(0, r4(required - have - ordered)); const rate = rates.get(e.item_id) ?? null;
-    return { item_id: e.item_id, code: e.code, name: e.name, unit: e.unit, section: e.section, required, in_stock: have, on_order: ordered, short, rate, buy_cost: rate == null ? null : r2(short * rate), used_by: e.skus.size };
-  }).sort((a, b) => SECTIONS.indexOf(a.section as Section) - SECTIONS.indexOf(b.section as Section) || a.code.localeCompare(b.code));
-  return { pieces, rows, short_items: rows.filter((r) => r.short > 0).length, buy_cost: r2(rows.reduce((a, r) => a + (r.buy_cost ?? 0), 0)) };
+    // an item that comes back from job work is not bought: its shortage is sent out as input instead (counted on the input's row)
+    const buy = e.job ? 0 : short;
+    return { item_id: e.item_id, code: e.code, name: e.name, unit: e.unit, section: e.section, stage: e.stage, required, in_stock: have, on_order: ordered, short, rate, buy_cost: rate == null || !buy ? (buy ? null : 0) : r2(buy * rate), used_by: e.skus.size, job: e.job, for_job: e.for_job };
+  }).sort((a, b) => STAGES.indexOf(a.stage as Stage) - STAGES.indexOf(b.stage as Stage) || Number(!!b.job) - Number(!!a.job) || a.code.localeCompare(b.code));
+  return { pieces, rows, short_items: rows.filter((r) => r.short > 0 && !r.job).length, buy_cost: r2(rows.reduce((a, r) => a + (r.buy_cost ?? 0), 0)) };
 }
 
 // ───────────────────────── BOM versions ─────────────────────────
@@ -335,7 +357,7 @@ export async function startBom(ctx: Ctx, i: { styleId: string; copyFromBomId?: s
   if (i.copyFromBomId && !from) throw notFound('BOM to copy');
   const version = ((await ctx.db.query('SELECT max(version) AS v FROM bom WHERE style_id=$1', [s.id])).rows[0].v ?? 0) + 1;
   const b = (await ctx.db.query(`INSERT INTO bom(style_id, version, created_by, notes) VALUES ($1,$2,$3,$4) RETURNING *`, [s.id, version, ctx.actor.id, from ? `Copy of version ${from.version}` : null])).rows[0];
-  if (from) await ctx.db.query(`INSERT INTO bom_line(bom_id,line_no,section,item_id,qty,unit,wastage_pct,sizes,colours,cups,qty_by_size,note) SELECT $1,line_no,section,item_id,qty,unit,wastage_pct,sizes,colours,cups,qty_by_size,note FROM bom_line WHERE bom_id=$2`, [b.id, from.id]);
+  if (from) await ctx.db.query(`INSERT INTO bom_line(bom_id,line_no,section,item_id,qty,unit,wastage_pct,sizes,colours,cups,qty_by_size,note,stage,job_work,job_process,job_input_item_id,job_loss_pct,job_partner_id) SELECT $1,line_no,section,item_id,qty,unit,wastage_pct,sizes,colours,cups,qty_by_size,note,stage,job_work,job_process,job_input_item_id,job_loss_pct,job_partner_id FROM bom_line WHERE bom_id=$2`, [b.id, from.id]);
   await audit(ctx, { action: 'bom.start', entityType: 'bom', entityId: b.id, after: { style: s.code, version, copiedFrom: from?.version ?? null } });
   return b;
 }
@@ -350,10 +372,11 @@ export async function saveBomLines(ctx: Ctx, i: { bomId: string; expectedRev: nu
   const sizes = s.sizes as string[]; const colourCodes = (s.colours as Colour[]).map((c) => c.code); const cupList = s.cups as string[];
   if (i.lines.length > 100) throw badRequest('A BOM can hold up to 100 lines');
   const own = new Set((await ctx.db.query('SELECT item_id FROM sku WHERE style_id=$1', [s.id])).rows.map((r) => r.item_id as string));
-  const rows: { l: LineInput; unit: string; sizes: string[] | null; colours: string[] | null; cups: string[] | null; qbs: Record<string, string> }[] = [];
+  const rows: { l: LineInput; unit: string; stage: Stage; section: Section; sizes: string[] | null; colours: string[] | null; cups: string[] | null; qbs: Record<string, string>; job: { input: string; process: string | null; loss: string; partner: string | null } | null }[] = [];
   for (const [n, l] of i.lines.entries()) {
     const at = `Line ${n + 1}`;
-    if (!SECTIONS.includes(l.section)) throw badRequest(`${at}: pick a section`);
+    if (l.section && !SECTIONS.includes(l.section)) throw badRequest(`${at}: pick a section`);
+    if (l.stage && !(STAGES as readonly string[]).includes(l.stage)) throw badRequest(`${at}: stage is cutting, stitching or packing`);
     const it = (await ctx.db.query('SELECT id, code, kind, status, stock_unit FROM item WHERE id=$1', [l.itemId])).rows[0];
     if (!it) throw notFound(`${at}: material`);
     if (it.status !== 'active') throw invalidState(`${at}: ${it.code} is ${it.status}; only approved materials can go in a BOM`);
@@ -373,7 +396,19 @@ export async function saveBomLines(ctx: Ctx, i: { bomId: string; expectedRev: nu
       if (!NUM.test(String(v)) || num(v) <= 0) throw badRequest(`${at}: quantity for size ${k} must be a positive number`);
       qbs[k] = String(v);
     }
-    rows.push({ l, unit: it.stock_unit, sizes: sz, colours: co, cups: cu, qbs });
+    let job: (typeof rows)[number]['job'] = null;
+    if (l.jobWork) {
+      if (!l.jobInputItemId) throw badRequest(`${at}: ${it.code} needs sub-contracting, so say which item is sent to the job worker`);
+      if (l.jobInputItemId === it.id) throw badRequest(`${at}: the item sent for job work must differ from the one that comes back`);
+      const inp = (await ctx.db.query('SELECT code, status, kind FROM item WHERE id=$1', [l.jobInputItemId])).rows[0];
+      if (!inp) throw notFound(`${at}: input item`);
+      if (inp.status !== 'active') throw invalidState(`${at}: ${inp.code} is ${inp.status}; only approved materials can be sent for job work`);
+      const loss = String(l.jobLossPct ?? '0').trim() || '0';
+      if (!NUM.test(loss) || num(loss) >= 90) throw badRequest(`${at}: shrinkage / wastage in job work is 0 to 89 %`);
+      if (l.jobPartnerId && !(await ctx.db.query('SELECT 1 FROM partner WHERE id=$1 AND is_subcontractor', [l.jobPartnerId])).rowCount) throw badRequest(`${at}: pick a sub-contracting vendor`);
+      job = { input: l.jobInputItemId, process: l.jobProcess?.trim().slice(0, 60) || null, loss, partner: l.jobPartnerId || null };
+    }
+    rows.push({ l, unit: it.stock_unit, stage: l.stage ?? stageOf(it.kind), section: l.section ?? sectionOf(it.kind), sizes: sz, colours: co, cups: cu, qbs, job });
   }
   // the same material may not be counted twice for one size and colour
   for (const size of sizes) for (const col of colourCodes.length ? colourCodes : ['']) for (const cup of cupList.length ? cupList : ['']) {
@@ -382,8 +417,9 @@ export async function saveBomLines(ctx: Ctx, i: { bomId: string; expectedRev: nu
   }
   await ctx.db.query('DELETE FROM bom_line WHERE bom_id=$1', [b.id]);
   for (const [n, r] of rows.entries())
-    await ctx.db.query(`INSERT INTO bom_line(bom_id,line_no,section,item_id,qty,unit,wastage_pct,sizes,colours,cups,qty_by_size,note) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-      [b.id, n + 1, r.l.section, r.l.itemId, String(r.l.qty).trim(), r.unit, r.l.wastagePct || '0', r.sizes, r.colours, r.cups, JSON.stringify(r.qbs), r.l.note?.trim().slice(0, 200) || null]);
+    await ctx.db.query(`INSERT INTO bom_line(bom_id,line_no,section,item_id,qty,unit,wastage_pct,sizes,colours,cups,qty_by_size,note,stage,job_work,job_process,job_input_item_id,job_loss_pct,job_partner_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+      [b.id, n + 1, r.section, r.l.itemId, String(r.l.qty).trim(), r.unit, r.l.wastagePct || '0', r.sizes, r.colours, r.cups, JSON.stringify(r.qbs), r.l.note?.trim().slice(0, 200) || null,
+       r.stage, !!r.job, r.job?.process ?? null, r.job?.input ?? null, r.job?.loss ?? '0', r.job?.partner ?? null]);
   const u = (await ctx.db.query('UPDATE bom SET rev=rev+1, notes=COALESCE($2, notes), return_reason=NULL WHERE id=$1 RETURNING *', [b.id, i.notes ?? null])).rows[0];
   await audit(ctx, { action: 'bom.save', entityType: 'bom', entityId: b.id, after: { lines: rows.length } });
   return u;

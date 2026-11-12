@@ -92,12 +92,14 @@ export async function seedMastersDemo(w: World) {
   const kly = await id('brand', 'KLY'), brief = await id('product_category', 'BRIEF'); // read before the command: it holds the connection
   const st = await w.as('md', (c) => bom.createStyle(c, { code: 'BRF-01', name: 'Rib brief', brandId: kly, categoryId: brief, packing: 'Single piece', rate: '68.00', mrp: '125.00', hsnCode: '6107', gstRate: '5', sizes: ['S', 'M', 'L', 'XL'], colours: [{ code: 'BLK', name: 'Black' }, { code: 'WHT', name: 'White' }, { code: 'NVY', name: 'Navy' }] }));
   await w.as('md', (c) => bom.createSkus(c, { styleId: st.id }));
+  const shakti = (await w.pool.query(`SELECT id FROM partner WHERE name='Shakti Dyeing and Processing'`)).rows[0].id as string;
   const b = await w.as('md', (c) => bom.startBom(c, { styleId: st.id }));
   const saved = await w.as('md', (c) => bom.saveBomLines(c, { bomId: b.id, expectedRev: b.rev, notes: 'First costed BOM', lines: [
-    { section: 'FABRIC', itemId: rib, qty: '0.2200', wastagePct: '6', qtyBySize: { S: '0.1900', M: '0.2100', L: '0.2400', XL: '0.2700' }, note: 'Body, cut width 150 cm' },
+    { section: 'FABRIC', itemId: rib, qty: '0.2200', wastagePct: '6', qtyBySize: { S: '0.1900', M: '0.2100', L: '0.2400', XL: '0.2700' }, note: 'Body, cut width 150 cm', jobWork: true, jobProcess: 'Dyeing', jobInputItemId: w.items.fabric, jobLossPct: '8', jobPartnerId: shakti },
     { section: 'TRIM', itemId: picot, qty: '0.8000', wastagePct: '3', qtyBySize: { S: '0.7000', M: '0.7600', L: '0.8400', XL: '0.9000' }, note: 'Waist and leg' },
     { section: 'TRIM', itemId: thr, qty: '0.0030', wastagePct: '5' },
-    { section: 'PACKING', itemId: lbl, qty: '1', note: 'Brand label' },
+    { stage: 'STITCHING', section: 'PACKING', itemId: lbl, qty: '1', note: 'Brand label, stitched in at the waist' },
+    { stage: 'PACKING', itemId: ctn, qty: '0.0100', note: 'Export carton, 100 pieces each' },
   ] }));
   await w.as('md', (c) => bom.submitBom(c, { bomId: b.id, expectedRev: saved.rev }));
   const sub = (await w.pool.query('SELECT rev FROM bom WHERE id=$1', [b.id])).rows[0].rev;

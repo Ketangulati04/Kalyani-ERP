@@ -145,3 +145,23 @@ describe('packs (final box)', () => {
     await rejects(w.as('md', (c) => bom.createPack(c, { code: 'BRF-3PK', name: 'again', skus: [{ skuId: a, qty: 1 }] })), 'already used');
   });
 });
+
+describe('BOM by stage, with sub-contracting', () => {
+  it('puts each line in cutting, stitching or packing, and works out the input sent for job work', async () => {
+    const s = await w.as('md', (c) => bom.createStyle(c, { code: 'JW-01', name: 'Job work test', sizes: ['M'], colours: [{ code: 'BLK', name: 'Black' }] }));
+    await w.as('md', (c) => bom.createSkus(c, { styleId: s.id }));
+    const b = await w.as('md', (c) => bom.startBom(c, { styleId: s.id }));
+    await rejects(w.as('md', (c) => bom.saveBomLines(c, { bomId: b.id, expectedRev: b.rev, lines: [{ itemId: blackFab, qty: '0.25', jobWork: true }] })), 'which item is sent');
+    await rejects(w.as('md', (c) => bom.saveBomLines(c, { bomId: b.id, expectedRev: b.rev, lines: [{ itemId: blackFab, qty: '0.25', jobWork: true, jobInputItemId: whiteFab, jobLossPct: '95' }] })), 'shrinkage');
+    const saved = await w.as('md', (c) => bom.saveBomLines(c, { bomId: b.id, expectedRev: b.rev, lines: [{ itemId: blackFab, qty: '0.25', wastagePct: '0', jobWork: true, jobProcess: 'Dyeing', jobInputItemId: whiteFab, jobLossPct: '20' }] }));
+    const g = await bom.getBom(w.pool, uid('md'), b.id);
+    expect(g.lines[0]).toMatchObject({ stage: 'CUTTING', section: 'FABRIC', job_work: true, job_process: 'Dyeing', input_code: 'FAB-WHT' });
+    const k = (await w.pool.query(`SELECT id FROM sku WHERE style_id=$1`, [s.id])).rows[0].id;
+    const one = await bom.skuBom(w.pool, uid('md'), { bomId: b.id, skuId: k });
+    expect(one.lines[0].job).toMatchObject({ input_code: 'FAB-WHT', input_qty: 0.3125, loss_pct: 20 });   // 0.25 ÷ (1 − 20%)
+    const r = await bom.requirements(w.pool, uid('md'), { bomId: b.id, plan: [{ skuId: k, qty: 100 }] });
+    expect(r.rows.find((x) => x.code === 'FAB-BLK')).toMatchObject({ required: 25, buy_cost: 0 });   // comes back from job work, not bought
+    expect(r.rows.find((x) => x.code === 'FAB-WHT')).toMatchObject({ required: 31.25, for_job: ['FAB-BLK'] });
+    expect(saved.rev).toBeGreaterThan(b.rev);
+  });
+});
