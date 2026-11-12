@@ -115,11 +115,7 @@ async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
   const fld = (a: md.AttrDef, cur: unknown, p: string) => html`<label>${a.label}${a.unit ? html` <small>(${a.unit})</small>` : ''}${a.required ? html` <small>required</small>` : ''}<input id="${p}${a.key}" ${a.type === 'number' ? raw('inputmode="decimal"') : ''} value="${cur ?? ''}" /></label>`;
   return html`${head(FGM ? 'Finished goods' : 'Materials', FGM ? 'What you sell: garments made from styles, boxed packs, and anything else you stock for sale.' : 'Everything you buy or make for production. Each belongs to a type, so nothing is described twice.', d.create ? html`<button class="primary" data-act="mat-new">${FGM ? 'New finished good' : 'New material'}</button>` : undefined)}
   ${bulkBar('materials', d.create)}
-  <section class="card crm-sum"><div class="crm-k"><span>${FGM ? 'Finished goods' : 'Materials'}</span><b>${d.all.length}</b></div><div class="crm-k"><span>In use</span><b>${d.all.filter((m) => m.status === 'active').length}</b></div>
-    <div class="crm-k"><span>Waiting for approval</span><b class="${waiting.length ? 'warn-t' : ''}">${waiting.length}</b></div>${FGM ? html`<div class="crm-k"><span>Below reorder level</span><b class="${low.length ? 'bad-t' : ''}">${low.length}</b></div>` : html`<button class="crm-k tilebtn ${st.lvl === 'below_msl' ? 'on' : ''}" data-act="lv-filter" data-id="below_msl"><span>Below MSL</span><b class="${lvCount(d.levels, 'below_msl') ? 'bad-t' : ''}">${lvCount(d.levels, 'below_msl')}</b></button><button class="crm-k tilebtn ${st.lvl === 'reorder' ? 'on' : ''}" data-act="lv-filter" data-id="reorder"><span>To reorder</span><b class="${lvCount(d.levels, 'reorder') ? 'warn-t' : ''}">${lvCount(d.levels, 'reorder')}</b></button>`}</section>
-  ${!FGM ? reorderCard(d.levels) : ''}
-  ${byType.length ? html`<section class="card"><h2>By type</h2><div class="tbars">${byType.map((t) => html`<button class="tbar ${st.matType === t.id ? 'on' : ''}" data-act="mat-typefilter" data-id="${t.id}" title="Show only ${t.name}"><span>${t.name}</span><i style="width:${Math.max(4, (t.items / maxN) * 100)}%"></i><b>${t.items}</b></button>`)}</div></section>` : ''}
-  ${open.has('newmat') && d.create ? html`<form class="card form" data-form="newmat"><h2>New material</h2>
+  ${open.has('newmat') && d.create ? html`<form class="card form" data-form="newmat" id="newmat-form"><h2>New material</h2>
     <label>Type<select id="mat-type">${opts(d.types.filter((t) => t.status === 'active').map((t) => ({ id: t.id, label: `${t.name} · ${KIND_LABEL[t.kind]}` })), st.newType, 'Choose a type…')}</select></label>
     ${nt ? html`<p class="sub">Code will be given automatically (${nt.code_prefix}-…). ${nt.attr_schema.length ? 'This type needs: ' + nt.attr_schema.map((a: md.AttrDef) => a.label).join(', ') + '.' : ''}</p>
     <div class="grid2"><label>Name<input id="mat-name" required value="${dv('mat-name')}" /></label>
@@ -129,6 +125,10 @@ async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
     ${nt ? matUnitFields('mu-', nt, null, (k) => dv(k)) : ''}
     ${nt.attr_schema.map((a: md.AttrDef) => fld(a, dv('na-' + a.key), 'na-'))}</div>
     <div class="row"><button class="primary" type="submit">Save as draft</button><button type="button" data-act="mat-new">Cancel</button></div>` : html`<p class="empty">Pick a type first. The form then asks for exactly what that type needs.</p>`}</form>` : ''}
+  <section class="card crm-sum"><div class="crm-k"><span>${FGM ? 'Finished goods' : 'Materials'}</span><b>${d.all.length}</b></div><div class="crm-k"><span>In use</span><b>${d.all.filter((m) => m.status === 'active').length}</b></div>
+    <div class="crm-k"><span>Waiting for approval</span><b class="${waiting.length ? 'warn-t' : ''}">${waiting.length}</b></div>${FGM ? html`<div class="crm-k"><span>Below reorder level</span><b class="${low.length ? 'bad-t' : ''}">${low.length}</b></div>` : html`<button class="crm-k tilebtn ${st.lvl === 'below_msl' ? 'on' : ''}" data-act="lv-filter" data-id="below_msl"><span>Below MSL</span><b class="${lvCount(d.levels, 'below_msl') ? 'bad-t' : ''}">${lvCount(d.levels, 'below_msl')}</b></button><button class="crm-k tilebtn ${st.lvl === 'reorder' ? 'on' : ''}" data-act="lv-filter" data-id="reorder"><span>To reorder</span><b class="${lvCount(d.levels, 'reorder') ? 'warn-t' : ''}">${lvCount(d.levels, 'reorder')}</b></button>`}</section>
+  ${!FGM ? reorderCard(d.levels) : ''}
+  ${byType.length ? html`<section class="card"><h2>By type</h2><div class="tbars">${byType.map((t) => html`<button class="tbar ${st.matType === t.id ? 'on' : ''}" data-act="mat-typefilter" data-id="${t.id}" title="Show only ${t.name}"><span>${t.name}</span><i style="width:${Math.max(4, (t.items / maxN) * 100)}%"></i><b>${t.items}</b></button>`)}</div></section>` : ''}
   <section class="split"><div class="card"><h2>${FGM ? 'Finished goods' : 'Materials'}</h2>
     <div class="row"><input id="mat-q" type="search" placeholder="Search code or name" value="${st.matQ}" style="flex:1;min-width:140px" /><select id="mat-sf" aria-label="Status">${opts([{ id: 'active', label: 'In use' }, { id: 'draft', label: 'Draft' }, { id: 'submitted', label: 'Waiting for approval' }, { id: 'inactive', label: 'Switched off' }], st.matStatus, 'Any status')}</select>${st.matType ? html`<button data-act="mat-typefilter" data-id="">Clear type filter</button>` : ''}</div>
     ${d.list.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Code</th><th>Name</th><th>Type</th><th class="r">In stock</th>${FGM ? '' : html`<th>Level</th>`}<th>Status</th></tr></thead><tbody>${grouped(d.list, d.levels).map((m) => { const lowM = m.status === 'active' && m.reorder_level && Number(m.on_hand) < Number(m.reorder_level);
@@ -345,7 +345,7 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
         }
       }); return true;
     }
-    case 'mat-new': toggle('newmat'); st.draft = {}; st.newType = ''; return done();
+    case 'mat-new': { toggle('newmat'); st.draft = {}; st.newType = ''; await R.render(); if (open.has('newmat')) document.getElementById('newmat-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return true; }
     case 'mat-pick': st.mat = st.mat === id ? '' : id; open.delete('editmat'); open.delete('matoff'); return done();
     case 'mat-typefilter': st.matType = st.matType === id ? '' : id; return done();
     case 'mat-edit': toggle('editmat'); return done();
