@@ -1,6 +1,6 @@
 // Sub-contracting rates: what job workers charge. Stitching is paid per piece of an article; dyeing per kilo or metre of
 // a fabric. One person proposes a rate, another approves it (Approvals → Sub-contracting rates).
-import { html, money, dateOnly, type Raw } from './lib.js';
+import { html, raw, money, dateOnly, type Raw } from './lib.js';
 import { uid, read, val, act, head, denied, R, opts, todayIso } from './ctx.js';
 import * as masters from '../src/domain/masters.js';
 import * as rates from '../src/domain/rates.js';
@@ -15,7 +15,7 @@ const MAIN = ['stitching', 'dyeing', 'cutting'];
 const perArticle = (p: Proc) => p === 'Stitching';
 /** Is this job-work rate on this tab? "Other" holds processes on materials such as compacting or printing. */
 const onTab = (r: Row, p: Proc) => { const x = (r.process ?? '').toLowerCase(); return p === 'Other' ? !MAIN.includes(x) && !r.style_id : x === p.toLowerCase() && (perArticle(p) ? !!r.style_id : !r.style_id); };
-const st = { open: new Set<string>(), proc: 'Stitching' as Proc, vendor: '', brand: '', art: '', q: '', newOpen: false, all: false };
+const st = { ntype: '', nwhat: '', draft: {} as Record<string, string>, open: new Set<string>(), proc: 'Stitching' as Proc, vendor: '', brand: '', art: '', q: '', newOpen: false, all: false };
 
 
 export async function jobRatesView(): Promise<Raw> {
@@ -24,8 +24,9 @@ export async function jobRatesView(): Promise<Raw> {
     if (!list) return null;
     const vendors = (await db.query(`SELECT id, code, name FROM partner WHERE is_subcontractor AND status <> 'inactive' ORDER BY name`)).rows as Row[];
     const styles = (await bom.listStyles(db, uid()).catch(() => [])).filter((s: Row) => !s.combo_of) as Row[];
-    const fabrics = (await db.query(`SELECT id, code, name, stock_unit FROM item WHERE kind='FABRIC' AND colour_code IS NULL AND status IN ('active','draft','submitted') ORDER BY code`)).rows as Row[];
-    return { list, vendors, styles, fabrics, propose: await can(db, uid(), 'rate.propose', ANY) };
+    const fabrics = (await db.query(`SELECT id, code, name, stock_unit, material_type_id FROM item WHERE kind <> 'FG' AND colour_code IS NULL AND status IN ('active','draft','submitted') ORDER BY code`)).rows as Row[];
+    const types = (await db.query(`SELECT id, name FROM material_type WHERE kind <> 'FG' AND status='active' ORDER BY name`)).rows as Row[];
+    return { list, vendors, styles, fabrics, types, propose: await can(db, uid(), 'rate.propose', ANY) };
   });
   if (!d) return denied('Sub-contracting rates', 'What job workers charge.', 'Your role cannot see vendor rates.');
   const p = st.proc; const art = perArticle(p);
@@ -63,7 +64,8 @@ export async function jobRatesView(): Promise<Raw> {
       <td>${waiting ? html`<span class="chip warn">${waiting} waiting</span>` : ''}</td><td></td><td><button class="sm ${o ? 'primary' : ''}" data-act="jr-open" data-id="${k}">${o ? 'Hide' : 'Details'}</button></td></tr>${o ? detail(rs) : ''}`; })}</tbody></table></div>`
     : html`<p class="empty">No ${p === 'Other' ? 'other job-work' : p.toLowerCase()} rates${st.vendor || st.art || st.brand || q ? ' match' : ' yet'}.</p>`;
   const form = st.newOpen && d.propose ? html`<form class="card form" data-form="jr-new"><h2>New ${p === 'Other' ? 'job-work' : p.toLowerCase()} rate</h2>
-    <div class="grid2"><label>${art ? 'Article' : 'Material'}<select id="jr-n-what" required>${opts(art ? d.styles.map((s) => ({ id: s.id, label: `${s.code} · ${s.name}` })) : d.fabrics.map((f) => ({ id: f.id, label: `${f.code} · ${f.name} · per ${f.stock_unit}` })), st.art, 'Choose…')}</select></label>
+    <div class="grid2">${art ? '' : html`<label>Material type<select id="jr-n-type">${opts(d.types.map((t) => ({ id: t.id, label: t.name })), st.ntype, 'Choose a type…')}</select></label>`}
+      <label>${art ? 'Article' : 'Material'}<select id="jr-n-what" required ${!art && !st.ntype ? raw('disabled') : ''}>${opts(art ? d.styles.map((s) => ({ id: s.id, label: `${s.code} · ${s.name}` })) : d.fabrics.filter((f) => f.material_type_id === st.ntype).map((f) => ({ id: f.id, label: `${f.code} · ${f.name} · per ${f.stock_unit}` })), st.nwhat || st.art, art ? 'Choose…' : st.ntype ? 'Choose…' : 'Pick the type first')}</select></label>
       <label>Job worker<select id="jr-n-vendor" required>${opts(d.vendors.map((v) => ({ id: v.id, label: `${v.code} · ${v.name}` })), st.vendor, 'Choose…')}</select></label>
       ${p === 'Other' ? html`<label>Process<input id="jr-n-proc" list="jr-procs" placeholder="Compacting" required /><datalist id="jr-procs">${['Compacting', 'Bleaching', 'Printing', 'Peach finish', 'Stentering', 'Embroidery'].map((x) => html`<option value="${x}"></option>`)}</datalist></label>` : ''}
       <label>Rate (₹ ${art ? 'per piece' : 'per the material\'s unit'})<input id="jr-n-rate" inputmode="decimal" required /></label>
@@ -77,7 +79,7 @@ export async function jobRatesView(): Promise<Raw> {
 
 export async function onClick(t: HTMLElement): Promise<boolean> {
   const b = t.closest('[data-act^="jr-"]') as HTMLElement | null; if (!b) return false;
-  if (b.dataset.act === 'jr-tab') { st.proc = b.dataset.id as Proc; st.art = ''; st.newOpen = false; await R.render(); return true; }
+  if (b.dataset.act === 'jr-tab') { st.proc = b.dataset.id as Proc; st.art = ''; st.ntype = ''; st.nwhat = ''; st.newOpen = false; await R.render(); return true; }
   if (b.dataset.act === 'jr-open') { const k = b.dataset.id ?? ''; if (st.open.has(k)) st.open.delete(k); else st.open.add(k); await R.render(); return true; }
   if (b.dataset.act === 'jr-new') { st.newOpen = !st.newOpen; await R.render(); return true; }
   return false;
@@ -87,10 +89,17 @@ export async function onSubmit(form: string): Promise<boolean> {
   const what = val('jr-n-what'); const art = perArticle(st.proc);
   const r = await act('Rate proposed. Someone else approves it', (c) => masters.proposeRate(c, { kind: 'job', process: st.proc === 'Other' ? val('jr-n-proc') : st.proc, partnerId: val('jr-n-vendor'), itemId: art ? null : what, styleId: art ? what : null,
     rate: val('jr-n-rate'), effectiveFrom: val('jr-n-from'), quoteRef: val('jr-n-ref') || undefined, note: val('jr-n-note') || undefined }));
-  if (r) { st.newOpen = false; await R.render(); }
+  if (r) { st.newOpen = false; st.ntype = ''; st.nwhat = ''; st.draft = {}; await R.render(); }
   return true;
 }
 export async function onChange(t: HTMLInputElement): Promise<boolean> {
+  if (t.id === 'jr-n-type' || t.id === 'jr-n-what') {
+    for (const k of ['jr-n-vendor', 'jr-n-rate', 'jr-n-from', 'jr-n-ref', 'jr-n-note', 'jr-n-proc']) st.draft[k] = val(k);
+    if (t.id === 'jr-n-type') { st.ntype = t.value; st.nwhat = ''; } else st.nwhat = t.value;
+    await R.render();
+    for (const [k, v] of Object.entries(st.draft)) { const e = document.getElementById(k) as HTMLInputElement | null; if (e && v) e.value = v; }
+    return true;
+  }
   const set: Record<string, () => void> = { 'jr-vendor': () => { st.vendor = t.value; }, 'jr-art': () => { st.art = t.value; }, 'jr-brand': () => { st.brand = t.value; st.art = ''; }, 'jr-all': () => { st.all = t.checked; } };
   if (!set[t.id]) return false; set[t.id](); await R.render(); return true;
 }
