@@ -74,8 +74,7 @@ const GROUPS: { title: string; key: 'vendor' | 'approve' | 'stock' | 'sampling' 
     { id: 'brands', label: 'Brands', hint: 'Kalyani, Maashie and others' },
     { id: 'categories', label: 'Categories', hint: 'Bra, brief, vest… with HSN' },
     { id: 'colours', label: 'Colours', hint: 'Colour codes for articles' },
-    { id: 'materials', label: 'Materials', hint: 'Everything bought or made for production' },
-    { id: 'mtypes', label: 'Material types', hint: 'What each kind must record, units' } ] },
+    { id: 'materials', label: 'Materials and types', hint: 'Everything bought or made for production' } ] },
   { title: 'Products', key: 'products', items: [
     { id: 'products', label: 'BOM & packs', hint: 'What each piece is made of, final boxes' },
     { id: 'skubarcodes', label: 'SKU and barcodes', hint: 'Piece, box and pack barcodes' } ] },
@@ -411,6 +410,7 @@ async function render() {
   const keep = { y: window.scrollY, f: document.activeElement?.id };
   await computeVis();
   if (S.mustChange) S.view = 'account';
+  if (S.view === 'mtypes') { MX.setMatTab('types'); S.view = 'materials'; } // material types now live on the Materials screen
   if (!ALL_VIEWS.includes(S.view)) S.view = 'overview';
   // a vendor's people only ever see the vendor app (and their own account)
   if (vis.vendor && !['vorders', 'vmaterials', 'vcourier', 'vchat', 'account'].includes(S.view)) S.view = 'vorders';

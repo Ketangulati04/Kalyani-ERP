@@ -90,7 +90,11 @@ function levelsPanel(it: Record<string, any>, levels: Lv[], colours: { code: str
     ${edit && !it.colour_code && !base && bases.length ? html`<form class="row" data-form="lv-attach"><span>Or make this a colour of</span><select id="lv-base">${opts(bases.map((b) => ({ id: b.id, label: `${b.code} · ${b.name}` })))}</select><select id="lv-colour">${opts(colours.filter((c) => c.status === 'active').map((c) => ({ id: c.code, label: c.name })))}</select><button type="submit">Make it a colour</button></form>` : ''}`;
 }
 
-export const materialsView = () => itemsView('materials');
+/** Materials and their types on one screen: a tab for each. */
+let matTab: 'materials' | 'types' = 'materials';
+export const setMatTab = (t: 'materials' | 'types') => { matTab = t; };
+const matTabs = () => html`<div class="tabs"><button class="${matTab === 'materials' ? 'on' : ''}" data-act="mat-tab" data-id="materials">Materials</button><button class="${matTab === 'types' ? 'on' : ''}" data-act="mat-tab" data-id="types">Material types</button></div>`;
+export const materialsView = async () => html`${matTabs()}${matTab === 'types' ? await typesView() : await itemsView('materials')}`;
 async function itemsView(mode: 'materials' | 'finished'): Promise<Raw> {
   const FGM = mode === 'finished'; const keep = (k: string) => (k === 'FG') === FGM;
   const d = await read(async (db) => {
@@ -345,6 +349,7 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
         }
       }); return true;
     }
+    case 'mat-tab': matTab = id as 'materials' | 'types'; return done();
     case 'mat-new': { toggle('newmat'); st.draft = {}; st.newType = ''; await R.render(); if (open.has('newmat')) document.getElementById('newmat-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return true; }
     case 'mat-pick': st.mat = st.mat === id ? '' : id; open.delete('editmat'); open.delete('matoff'); return done();
     case 'mat-typefilter': st.matType = st.matType === id ? '' : id; return done();
