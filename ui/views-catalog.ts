@@ -118,7 +118,10 @@ function articleForm(d: FD, s: Row | null): Raw {
       <label>Launched on <small>(optional)</small><input id="ct-launch" type="date" value="${v('ct-launch', s?.launched_on)}" /></label>
       ${s ? html`<label>Status<select id="ct-status">${opts(Object.entries(cat.ARTICLE_STATUS).map(([k, t]) => ({ id: k, label: `${STATUS_LABEL[k]}: ${t}` })), v('ct-status', s.status))}</select></label>` : ''}</div>
     ${pcs > 1 ? '' : ''}
-    <fieldset><legend>Colours <small>(from the Colours master)</small></legend><div class="row">${on(d.colours, cols).map((c) => html`<label class="chk"><input type="checkbox" name="ct-col" value="${c.code}" ${cols.includes(c.code) ? raw('checked') : ''} /> ${c.name} <small class="mono">${c.code}</small></label>`)}</div></fieldset>
+    <fieldset><legend>Colours <small>(from the Colours master)</small></legend>
+      <div class="row"><select id="ct-col-add" aria-label="Add a colour">${opts(on(d.colours, cols).filter((c) => !cols.includes(c.code)).map((c) => ({ id: c.code, label: `${c.name} · ${c.code}` })), '', 'Add a colour…')}</select>
+        <small class="muted">Pick one to add it; it appears below.</small></div>
+      <div class="col-chips">${cols.length ? cols.map((code) => { const c = d.colours.find((x) => x.code === code); return html`<span class="col-chip"><input type="checkbox" name="ct-col" value="${code}" checked hidden />${c?.name ?? code} <small class="mono">${code}</small><button type="button" class="ghost sm" data-act="ct-col-del" data-id="${code}" aria-label="Remove ${c?.name ?? code}">✕</button></span>`; }) : html`<small class="muted">No colours added yet.</small>`}</div></fieldset>
     <fieldset><legend>Cups <small>(bras only; leave all unticked for other garments)</small></legend><div class="row">${cat.CUPS.map((c) => html`<label class="chk"><input type="checkbox" name="ct-cup" value="${c}" ${cups.includes(c) ? raw('checked') : ''} /> ${c}</label>`)}</div></fieldset>
     <fieldset><legend>Sizes</legend><div class="row">${[...cat.SIZES, ...otherSizes].map((z) => html`<label class="chk"><input type="checkbox" name="ct-size" value="${z}" ${sizesNow.includes(z) ? raw('checked') : ''} /> ${z}</label>`)}</div>
       <label>Other sizes <small>(not in the list above, separated by commas, up to 8 characters each)</small><input id="ct-size-other" value="${v('ct-size-other')}" placeholder="26/XXS, 54" /></label></fieldset>
@@ -176,6 +179,7 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
     case 'ct-pick': case 'ct-view': st.sel = a === 'ct-pick' && st.sel === id ? '' : id; if (st.form === 'edit') st.form = ''; await R.render(); toDetail(); return true;
     case 'ct-editrow': st.sel = id; st.form = 'edit'; st.draft = {}; await R.render(); toDetail(); return true;
     case 'ct-edit-art': st.form = 'edit'; st.draft = {}; await R.render(); toDetail(); return true;
+    case 'ct-col-del': { capture(); st.draft['ct-col'] = (st.draft['ct-col'] ?? '').split(',').filter((x) => x && x !== id).join(','); await R.render(); return true; }
     case 'ct-bom': { const { gotoStyle } = await import('./views-bom.js'); gotoStyle(id); S.view = 'products'; location.hash = '#products'; await R.render(); return true; }
     case 'ct-close': st.sel = ''; if (st.form === 'edit') st.form = ''; return done();
     case 'ct-skus': { const r = await act('SKUs made', (c) => bom.createSkus(c, { styleId: st.sel })); if (r) toast(`${r.created} SKU${r.created === 1 ? '' : 's'} and ${r.barcodes} barcode${r.barcodes === 1 ? '' : 's'} made`); return true; }
@@ -228,6 +232,7 @@ export async function onSubmit(form: string, f?: HTMLElement): Promise<boolean> 
 }
 
 export async function onChange(t: HTMLInputElement): Promise<boolean> {
+  if (t.id === 'ct-col-add' && t.value) { capture(); const now = (st.draft['ct-col'] ?? '').split(',').filter(Boolean); if (!now.includes(t.value)) now.push(t.value); st.draft['ct-col'] = now.join(','); await R.render(); return true; }
   if (t.dataset.ctbc) {
     const [skuId, kind] = t.dataset.ctbc.split('|') as [string, 'piece' | 'box'];
     if (!t.value.trim()) { await R.render(); return true; }
