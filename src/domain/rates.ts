@@ -47,7 +47,7 @@ export async function listRates(db: Db, userId: string, f: RateFilter = {}) {
   return (await db.query(
     `SELECT r.id, r.kind, r.process, r.rate::text, r.unit, r.min_qty::text, r.effective_from::text, r.effective_to::text, r.status, r.quote_ref, r.note, r.proposed_by, r.proposed_at,
             p.id AS partner_id, p.code AS vendor_code, p.name AS vendor, i.id AS item_id, i.code AS item_code, i.name AS item_name, i.colour_code,
-            pi.code AS base_code, (SELECT count(*) FROM item c WHERE c.parent_id=i.id AND c.colour_code IS NOT NULL)::int AS n_colours,
+            i.parent_id AS base_id, pi.code AS base_code, pi.name AS base_name, (SELECT count(*) FROM item c WHERE c.parent_id=i.id AND c.colour_code IS NOT NULL)::int AS n_colours,
             pu.display_name AS proposer, au.display_name AS approver,
             (r.status IN ('approved','superseded') AND r.effective_from <= $1::date AND (r.effective_to IS NULL OR r.effective_to >= $1::date)) AS in_force,
             COALESCE((SELECT json_agg(json_build_object('id', d.id, 'file', d.file_name, 'mime', d.mime, 'bytes', d.size_bytes) ORDER BY d.uploaded_at) FROM rate_document d WHERE d.rate_id=r.id), '[]') AS docs

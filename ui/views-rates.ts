@@ -7,7 +7,7 @@ import { can } from '../src/core/permissions.js';
 
 const ANY = { anySite: true } as const;
 type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-const st = { kind: '' as '' | 'purchase' | 'job', vendor: '', q: '', status: 'current' as string, on: '', newOpen: false, newKind: 'purchase' as 'purchase' | 'job', viewer: null as null | { url: string; mime: string; name: string } };
+const st = { kind: '' as '' | 'purchase' | 'job', vendor: '', q: '', status: 'current' as string, on: '', newOpen: false, open: new Set<string>(), newKind: 'purchase' as 'purchase' | 'job', viewer: null as null | { url: string; mime: string; name: string } };
 const PROCESSES = ['Dyeing', 'Bleaching', 'Printing', 'Compacting', 'Peach finish', 'Stentering', 'Cutting', 'Stitching', 'Embroidery'];
 
 /** How a rate stands on the chosen day. */
@@ -26,7 +26,8 @@ export async function ratesView(): Promise<Raw> {
     const vendors = (await db.query(`SELECT id, code, name, is_vendor, is_subcontractor FROM partner WHERE (is_vendor OR is_subcontractor) AND status <> 'inactive' ORDER BY name`)).rows as Row[];
     const items = (await db.query(`SELECT i.id, i.code, i.name, i.stock_unit, i.colour_code, (SELECT count(*) FROM item c WHERE c.parent_id=i.id AND c.colour_code IS NOT NULL)::int AS n_colours
        FROM item i WHERE i.kind <> 'FG' AND i.status IN ('active','draft','submitted') ORDER BY i.code`)).rows as Row[];
-    return { list, vendors, items, propose: await can(db, uid(), 'rate.propose', ANY), approve: await can(db, uid(), 'rate.approve', ANY) };
+    const kids = (await db.query(`SELECT id, code, name, colour_code, parent_id FROM item WHERE parent_id IS NOT NULL AND colour_code IS NOT NULL ORDER BY code`)).rows as Row[];
+    return { list, vendors, items, kids, propose: await can(db, uid(), 'rate.propose', ANY), approve: await can(db, uid(), 'rate.approve', ANY) };
   });
   if (!d) return denied('Vendor rates', 'Purchase and job-work prices.', 'Your role cannot see vendor rates.');
   // "current" view: rates in force on the day, waiting for approval, or starting later; old ones are hidden
@@ -41,15 +42,48 @@ export async function ratesView(): Promise<Raw> {
     <select id="rt-vendor" aria-label="Vendor">${opts(d.vendors.map((v) => ({ id: v.id, label: v.name })), st.vendor, 'All vendors')}</select>
     <select id="rt-status" aria-label="Which rates">${opts([{ id: 'current', label: 'In force, waiting or coming' }, { id: 'proposed', label: 'Waiting for approval' }, { id: '', label: 'All, with history' }], st.status)}</select>
     <label class="inline">In force on <input id="rt-on" type="date" value="${on}" /></label></div>`;
-  const table = list.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Vendor</th><th>Kind</th><th>Material</th><th class="r">Rate</th><th>From</th><th>To</th><th>State</th><th>Quotation</th><th></th></tr></thead><tbody>${list.map((r) => {
+  const rowOf = (r: Row, sub = false) => {
     const [tone, label] = stateOf(r, on);
-    return html`<tr><td>${r.vendor}<br><small class="mono">${r.vendor_code}</small></td><td><span class="chip ${r.kind === 'job' ? 'warn' : 'neutral'}">${r.kind === 'job' ? 'Job work' : 'Purchase'}</span>${r.kind === 'job' && r.process ? html`<br><small>${r.process}</small>` : ''}</td>
-      <td><b class="mono">${r.item_code}</b><br><small>${r.item_name}</small>${r.n_colours ? html`<br><small class="muted">all ${r.n_colours} colours</small>` : r.colour_code ? html`<br><small class="muted">this colour only (of ${r.base_code})</small>` : ''}</td>
+    return html`<tr class="${sub ? 'rt-sub' : ''}"><td>${sub ? '' : html`${r.vendor}<br><small class="mono">${r.vendor_code}</small>`}</td><td>${sub ? '' : html`<span class="chip ${r.kind === 'job' ? 'warn' : 'neutral'}">${r.kind === 'job' ? 'Job work' : 'Purchase'}</span>`}${r.kind === 'job' && r.process && !sub ? html`<br><small>${r.process}</small>` : ''}</td>
+      <td>${sub ? html`<small class="muted">↳ </small>` : ''}<b class="mono">${r.item_code}</b><br><small>${r.item_name}</small>${r.n_colours ? html`<br><small class="muted">base rate, all ${r.n_colours} colours</small>` : r.colour_code ? html`<br><small class="muted">this colour only (of ${r.base_code})</small>` : ''}</td>
       <td class="r"><b>${money(r.rate)}</b> / ${r.unit}</td><td>${r.effective_from}</td><td>${r.effective_to ?? 'open'}</td>
       <td><span class="chip ${tone}">${label}</span>${r.quote_ref ? html`<br><small>Ref ${r.quote_ref}</small>` : ''}</td>
       <td>${(r.docs as Row[]).map((x) => html`<button class="sm ghost" data-act="rt-view" data-id="${x.id}" title="${esc(x.file)}">${x.mime === 'application/pdf' ? 'PDF' : 'Image'}</button> `)}${d.propose ? html`<label class="sm" style="cursor:pointer"><input type="file" data-rtquote="${r.id}" accept="image/*,application/pdf" hidden /><span class="link">+ attach</span></label>` : ''}</td>
       <td>${r.status === 'proposed' && d.approve && r.proposed_by !== uid() ? html`<button class="sm primary" data-act="rt-approve" data-id="${r.id}">Approve</button>` : r.status === 'proposed' && r.proposed_by === uid() ? html`<small class="muted">someone else approves</small>` : ''}</td></tr>`;
-  })}</tbody></table></div>` : html`<p class="empty">No rates match.</p>`;
+  };
+  // A material with colours: one line per vendor and process, priced as a range; click it to see each colour's price.
+  const kidsOf = new Map<string, Row[]>(); for (const k of d.kids) { if (!kidsOf.has(k.parent_id)) kidsOf.set(k.parent_id, []); kidsOf.get(k.parent_id)!.push(k); }
+  type Grp = { key: string; base: string; rows: Row[] };
+  const groups: Grp[] = []; const byKey = new Map<string, Grp>();
+  for (const r of list) {
+    const base = r.colour_code && r.base_id ? r.base_id : r.item_id;
+    const key = [r.partner_id, r.kind, r.process ?? '', base].join('|');
+    let g = byKey.get(key); if (!g) { g = { key, base, rows: [] }; byKey.set(key, g); groups.push(g); }
+    g.rows.push(r);
+  }
+  const pick = (rows: Row[], itemId: string) => rows.find((r) => r.item_id === itemId && r.in_force) ?? null;
+  const groupOf = (g: Grp) => {
+    const kids = kidsOf.get(g.base) ?? [];
+    if (!kids.length) return g.rows.map((r) => rowOf(r));
+    const head0 = g.rows[0], baseRow = pick(g.rows, g.base);
+    const cols = kids.map((k) => { const own = pick(g.rows, k.id); const r = own ?? baseRow; return { k, rate: r ? Number(r.rate) : null, own: !!own, from: r?.effective_from }; });
+    const prices = cols.map((c) => c.rate).filter((x): x is number => x != null);
+    const unit = (baseRow ?? g.rows.find((r) => r.in_force) ?? head0).unit;
+    const lo = Math.min(...prices), hi = Math.max(...prices);
+    const range = prices.length ? (lo === hi ? money(String(lo)) : `${money(String(lo))} – ${money(String(hi))}`) : '–';
+    const waiting = g.rows.filter((r) => r.status === 'proposed').length;
+    const o = st.open.has(g.key);
+    const baseCode = head0.colour_code ? head0.base_code : head0.item_code, baseName = head0.colour_code ? head0.base_name : head0.item_name;
+    const sum = html`<tr class="rt-grp"><td>${head0.vendor}<br><small class="mono">${head0.vendor_code}</small></td><td><span class="chip ${head0.kind === 'job' ? 'warn' : 'neutral'}">${head0.kind === 'job' ? 'Job work' : 'Purchase'}</span>${head0.kind === 'job' && head0.process ? html`<br><small>${head0.process}</small>` : ''}</td>
+      <td><b class="mono">${baseCode}</b><br><small>${baseName}</small><br><small class="muted">${kids.length} colours${prices.length < kids.length ? `, ${kids.length - prices.length} without a price` : ''}</small></td>
+      <td class="r"><button class="link" data-act="rt-grp" data-id="${g.key}" title="See colour-wise prices"><b>${range}</b> / ${unit}</button><br><small class="muted">${o ? 'hide colours ▴' : 'colour-wise ▾'}</small></td>
+      <td colspan="2"></td><td>${prices.length ? html`<span class="chip ok">In force</span>` : ''}${waiting ? html` <span class="chip warn">${waiting} waiting</span>` : ''}</td><td></td><td></td></tr>`;
+    if (!o) return [sum];
+    const colTable = html`<tr class="rt-sub"><td></td><td colspan="8"><table class="mini"><thead><tr><th>Colour</th><th>Material</th><th class="r">Price</th><th>Price from</th><th>Comes from</th></tr></thead><tbody>${cols.map((c) => html`<tr><td><span class="chip neutral">${c.k.colour_code}</span></td><td><span class="mono">${c.k.code}</span> <small>${c.k.name}</small></td>
+      <td class="r"><b>${c.rate != null ? money(String(c.rate)) : '–'}</b>${c.rate != null ? ` / ${unit}` : ''}</td><td>${c.from ?? '–'}</td><td><small>${c.rate == null ? 'no rate' : c.own ? 'own colour rate' : 'base rate'}</small></td></tr>`)}</tbody></table></td></tr>`;
+    return [sum, colTable, ...g.rows.map((r) => rowOf(r, true))];
+  };
+  const table = list.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Vendor</th><th>Kind</th><th>Material</th><th class="r">Rate</th><th>From</th><th>To</th><th>State</th><th>Quotation</th><th></th></tr></thead><tbody>${groups.flatMap(groupOf)}</tbody></table></div>` : html`<p class="empty">No rates match.</p>`;
   const vendorsFor = d.vendors.filter((v) => (st.newKind === 'job' ? v.is_subcontractor : v.is_vendor));
   const form = st.newOpen && d.propose ? html`<form class="card form" data-form="rt-new"><h2>New rate</h2>
     <p class="sub">A rate on a base material covers all its colours. Give a colour its own rate when that colour costs more or less: it wins over the base. A newer approved rate ends the old one the day before it starts.</p>
@@ -79,6 +113,7 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
   const b = t.closest('[data-act]') as HTMLElement | null; if (!b) return false;
   const a = b.dataset.act!, id = b.dataset.id ?? '';
   switch (a) {
+    case 'rt-grp': if (st.open.has(id)) st.open.delete(id); else st.open.add(id); await R.render(); return true;
     case 'rt-new': st.newOpen = !st.newOpen; await R.render(); return true;
     case 'rt-approve': await act('Rate approved', (c) => masters.approveRate(c, { rateId: id })); return true;
     case 'rt-view': {
