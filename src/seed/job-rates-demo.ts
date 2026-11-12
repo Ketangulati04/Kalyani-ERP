@@ -49,6 +49,23 @@ export async function seedJobRates(w: World) {
     const rev = (await q('SELECT rev FROM bom WHERE id=$1', [b.id]))[0].rev;
     await w.as('eng', (c) => bom.approveBom(c, { bomId: b.id, expectedRev: rev }));
   }
+  // three completed cutting orders of BRF-01, so the Fabric BOM can show a live average per colour and each order's width, GSM and use
+  const brf = await style('BRF-01'); const rib = (await q(`SELECT id, stock_unit FROM item WHERE name='Rib knit 220 GSM, black'`))[0];
+  if (brf && rib) {
+    const skus = await q(`SELECT k.id, k.item_id, k.colour_code, k.size FROM sku k WHERE k.style_id=$1 ORDER BY k.colour_code, k.size`, [brf]);
+    const loc = (await q(`SELECT id FROM location ORDER BY code LIMIT 1`))[0].id;
+    const orders = [['WO-DEMO-C1', 60, '2026-08-05', 150, 220, 0.235], ['WO-DEMO-C2', 90, '2026-09-12', 148, 225, 0.228], ['WO-DEMO-C3', 75, '2026-10-20', 152, 218, 0.231]] as const;
+    for (const [n, [num, per, day, width, gsm, avg]] of orders.entries()) {
+      const wo = (await q(`INSERT INTO work_order(site_id, number, kind, status, style_id, created_by, issued_at, completed_at, created_at) VALUES ($1,$2,'cut','completed',$3,$4,$5::date,$5::date + 1,$5::date) RETURNING id`, [w.siteId, num, brf, w.actors.md.id, day]))[0].id;
+      for (const [i, k] of skus.entries()) { const pcs = Math.round(per * (0.8 + ((i + n) % 4) * 0.1)); await q(`INSERT INTO work_order_line(wo_id, line_no, role, item_id, sku_id, planned_qty, actual_qty, unit) VALUES ($1,$2,'sku',$3,$4,$5,$6,'PC')`, [wo, i + 1, k.item_id, k.id, pcs + 2, pcs]); }
+      for (const c of [...new Set(skus.map((k) => k.colour_code as string))]) {
+        const pcs = (await q(`SELECT sum(actual_qty)::float AS p FROM work_order_line l JOIN sku k ON k.id=l.sku_id WHERE l.wo_id=$1 AND k.colour_code=$2`, [wo, c]))[0].p as number;
+        const lot = (await q(`INSERT INTO lot(site_id, item_id, label, attributes) VALUES ($1,$2,$3,$4) RETURNING id`, [w.siteId, rib.id, `${num}-${c}-ROLL`, JSON.stringify({ qc: { width_cm: width, gsm } })]))[0].id;
+        await q(`INSERT INTO work_order_issue(wo_id, lot_id, item_id, qty, colour) VALUES ($1,$2,$3,$4,$5)`, [wo, lot, rib.id, Math.round(pcs * avg * (c === 'WHT' ? 1.03 : 1) * 100) / 100, c]);
+      }
+      void loc;
+    }
+  }
   // a WSP and MRP change by the master-data steward, waiting for the owner
   const kl = (await q(`SELECT id, version, rate::text, mrp::text FROM product_style WHERE code='KP-520'`))[0];
   if (kl) {

@@ -32,6 +32,7 @@ import lifecycleSql from '../../src/db/migrations/033_article_lifecycle.sql';
 import jobRatesSql from '../../src/db/migrations/034_article_job_rates.sql';
 import mslHistorySql from '../../src/db/migrations/035_msl_history.sql';
 import fgRatesSql from '../../src/db/migrations/036_fg_purchase_rates.sql';
+import fabricTestSql from '../../src/db/migrations/037_fabric_test.sql';
 import aiSql from '../../src/db/migrations/008_ai_models.sql';
 import prefsSql from '../../src/db/migrations/003_preferences.sql';
 export async function migrate(pool: { query(t: string): Promise<unknown> }): Promise<string[]> {
@@ -71,5 +72,6 @@ export async function migrate(pool: { query(t: string): Promise<unknown> }): Pro
   await pool.query(jobRatesSql as string);
   await pool.query(mslHistorySql as string);
   await pool.query(fgRatesSql as string);
-  return ['001_init.sql', '002_admin_hr.sql', '003_preferences.sql', '004_owner_escalation.sql', '005_custom_reports.sql', '006_crm_sales.sql', '007_masters.sql', '008_ai_models.sql', '009_addresses.sql', '010_barcodes.sql', '011_bom.sql', '012_party_types.sql', '013_planning.sql', '014_production.sql', '015_catalog.sql', '016_article_edit.sql', '017_combos.sql', '018_vendor_types.sql', '019_type_units.sql', '020_item_units.sql', '021_owner_materials.sql', '022_material_colours.sql', '023_vendor_rates.sql', '024_vendor_portal.sql', '025_master_approval.sql', '026_warehouses.sql', '027_vendor_profile.sql', '028_sampling.sql', '029_bom_stages.sql', '030_pack_barcodes.sql', '031_costing.sql', '032_material_master.sql', '033_article_lifecycle.sql', '034_article_job_rates.sql', '035_msl_history.sql', '036_fg_purchase_rates.sql'];
+  await pool.query(fabricTestSql as string);
+  return ['001_init.sql', '002_admin_hr.sql', '003_preferences.sql', '004_owner_escalation.sql', '005_custom_reports.sql', '006_crm_sales.sql', '007_masters.sql', '008_ai_models.sql', '009_addresses.sql', '010_barcodes.sql', '011_bom.sql', '012_party_types.sql', '013_planning.sql', '014_production.sql', '015_catalog.sql', '016_article_edit.sql', '017_combos.sql', '018_vendor_types.sql', '019_type_units.sql', '020_item_units.sql', '021_owner_materials.sql', '022_material_colours.sql', '023_vendor_rates.sql', '024_vendor_portal.sql', '025_master_approval.sql', '026_warehouses.sql', '027_vendor_profile.sql', '028_sampling.sql', '029_bom_stages.sql', '030_pack_barcodes.sql', '031_costing.sql', '032_material_master.sql', '033_article_lifecycle.sql', '034_article_job_rates.sql', '035_msl_history.sql', '036_fg_purchase_rates.sql', '037_fabric_test.sql'];
 }
