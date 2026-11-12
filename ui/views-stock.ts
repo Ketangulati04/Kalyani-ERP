@@ -33,22 +33,34 @@ export async function mslTypeView(): Promise<Raw> {
       <td>${chip(r.status)}</td><td class="r">${r.buy ? html`<b>${qty(String(r.buy))}</b>` : '–'}</td></tr>`)}</tbody></table></div>${rows.length ? '' : html`<p class="empty">Nothing matches.</p>`}</section>`;
 }
 
-/** Finished goods MSL: each article with its SKUs (size and colour), stock against each SKU's MSL. */
+/** Finished goods MSL: one line per article (cups, colours, sizes, stock, MSL, sales, pending orders); Details shows it cup, colour and size wise. */
 export async function mslFgView(): Promise<Raw> {
   const d = await read(async (db) => ({ rows: await lv.fgLevels(db, uid()), edit: await can(db, uid(), 'item.edit', ANY) }));
   if (!d.rows) return denied('Finished goods MSL', 'Minimum stock of finished goods.', 'Your role cannot see stock levels.');
-  const q = st.q.toLowerCase();
-  const all = d.rows as Row[]; const skus = all.flatMap((a) => a.skus as Row[]);
-  const rows = all.filter((a) => (!q || `${a.code} ${a.name}`.toLowerCase().includes(q) || (a.skus as Row[]).some((k) => k.code.toLowerCase().includes(q))) && (!st.lvl || a.status === st.lvl || (a.skus as Row[]).some((k) => k.status === st.lvl)));
-  const sku = (k: Row) => html`<tr class="sub-row"><td><span class="muted">↳</span> <b class="mono">${k.code}</b><br><small>${k.colour} · ${k.size}</small></td><td class="r">${qty(String(k.stock))}</td><td class="r">${qty(String(k.hold))}</td>
-    <td>${levelBox(d.edit, k.id, 'msl', k.msl, k.code)}</td><td>${levelBox(d.edit, k.id, 'rl', k.rl, k.code)}</td><td>${levelBox(d.edit, k.id, 'rq', k.rq, k.code)}</td><td>${chip(k.status)}</td><td class="r">${k.buy ? html`<b>${qty(String(k.buy))}</b>` : '–'}</td></tr>`;
-  return html`${head('Finished goods MSL', 'Each article and its SKUs (colour and size): stock that passed quality, what is still on quality hold, the MSL, the level to plan more production at, and how much to make then. The article line adds up its SKUs. Click an article to see its SKUs.', d.edit ? html`<button class="primary" data-act="sm-fg-save">Save levels</button>` : undefined)}
+  const all = d.rows as Row[];
+  const uniq = (k: string, n: string) => [...new Map(all.filter((a) => a[k]).map((a) => [a[k] as string, a[n] as string])).entries()].map(([id, label]) => ({ id, label })).sort((x, y) => x.label.localeCompare(y.label));
+  const inBC = (a: Row) => (!fg.brand || a.brand_id === fg.brand) && (!fg.cat || a.category_id === fg.cat);
+  const rows = all.filter((a) => inBC(a) && (!fg.art || a.style_id === fg.art) && (!st.lvl || a.status === st.lvl || (a.skus as Row[]).some((k) => k.status === st.lvl)));
+  const skus = rows.flatMap((a) => a.skus as Row[]);
+  const list = (xs: string[]) => (xs.length ? html`<small>${xs.join(', ')}</small>` : html`<small class="muted">–</small>`);
+  const detail = (a: Row) => { const ks = a.skus as Row[]; const hasCup = ks.some((k) => k.cup);
+    return html`<tr class="rt-sub"><td colspan="10"><div class="scroll"><table class="mini"><thead><tr>${hasCup ? html`<th>Cup</th>` : ''}<th>Colour</th><th>Size</th><th>SKU</th><th class="r">Stock</th><th class="r">On QC hold</th><th class="r">Avg monthly sale</th><th class="r">Pending orders</th><th>MSL</th><th>Make at</th><th>Make qty</th><th>Level</th><th class="r">Make</th></tr></thead>
+    <tbody>${ks.map((k) => html`<tr>${hasCup ? html`<td>${k.cup || '–'}</td>` : ''}<td>${k.colour_name}</td><td>${k.size}</td><td><small class="mono">${k.code}</small></td><td class="r">${qty(String(k.stock))}</td><td class="r">${k.hold ? qty(String(k.hold)) : '–'}</td>
+      <td class="r">${k.sold6 ? qty(String(Math.round(k.sold6 / 6))) : '–'}</td><td class="r">${k.pending ? qty(String(k.pending)) : '–'}</td>
+      <td>${levelBox(d.edit, k.id, 'msl', k.msl, k.code)}</td><td>${levelBox(d.edit, k.id, 'rl', k.rl, k.code)}</td><td>${levelBox(d.edit, k.id, 'rq', k.rq, k.code)}</td><td>${chip(k.status)}</td><td class="r">${k.buy ? html`<b>${qty(String(k.buy))}</b>` : '–'}</td></tr>`)}</tbody></table></div></td></tr>`; };
+  return html`${head('Finished goods MSL', 'Each article with its cups, colours and sizes: stock that passed quality, the MSL, the average monthly sale (dispatches over the last 6 months) and customer orders not yet dispatched. Details shows every cup, colour and size, where the levels are set.', d.edit ? html`<button class="primary" data-act="sm-fg-save">Save levels</button>` : undefined)}
     ${tiles((s) => skus.filter((k) => k.status === s).length)}
-    <section class="card">${searchBox('Article or SKU code')}<div class="scroll"><table class="mini"><thead><tr><th>Article / SKU</th><th class="r">Stock (PC)</th><th class="r">On QC hold</th><th>MSL</th><th>Make at</th><th>Make qty</th><th>Level</th><th class="r">Make</th></tr></thead>
-    <tbody>${rows.map((a) => { const o = st.open.has(a.style_id) || !!q || !!st.lvl; return html`<tr class="pick" data-act="sm-fg-open" data-id="${a.style_id}" tabindex="0"><td>${o ? '▾' : '▸'} <b class="mono">${a.code}</b> ${a.name}<br><small>${(a.skus as Row[]).length} SKUs</small></td>
-      <td class="r"><b>${qty(String(a.stock))}</b></td><td class="r">${qty(String(a.hold))}</td><td class="r">${a.msl ?? '–'}</td><td class="r">${a.rl ?? '–'}</td><td class="r">${a.rq ?? '–'}</td><td>${chip(a.status)}</td><td class="r">${a.buy ? qty(String(a.buy)) : '–'}</td></tr>
-      ${o ? (a.skus as Row[]).filter((k) => !st.lvl || k.status === st.lvl || a.status === st.lvl).map(sku) : ''}`; })}</tbody></table></div>${rows.length ? '' : html`<p class="empty">Nothing matches.</p>`}</section>`;
+    <section class="card"><div class="row"><select id="fg-brand" aria-label="Brand">${opts(uniq('brand_id', 'brand'), fg.brand, 'All brands')}</select>
+      <select id="fg-cat" aria-label="Category">${opts(uniq('category_id', 'category'), fg.cat, 'All categories')}</select>
+      <select id="fg-art" aria-label="Article">${opts(all.filter(inBC).map((a) => ({ id: a.style_id, label: `${a.code} · ${a.name}` })), fg.art, 'All articles')}</select>
+      ${st.lvl ? html`<button class="sm" data-act="sm-lvl" data-id="">Show all</button>` : ''}</div>
+    <div class="scroll"><table class="mini"><thead><tr><th>Article</th><th>Cups</th><th>Colours</th><th>Sizes</th><th class="r">Stock</th><th class="r">MSL</th><th class="r">Avg monthly sale</th><th class="r">Pending orders</th><th>Level</th><th></th></tr></thead>
+    <tbody>${rows.map((a) => { const o = st.open.has(a.style_id); return html`<tr><td><b class="mono">${a.code}</b><br><small>${a.name}</small>${a.brand ? html`<br><small class="muted">${a.brand}${a.category ? ' · ' + a.category : ''}</small>` : ''}</td>
+      <td>${list(a.cups)}</td><td>${list(a.colours)}</td><td>${list(a.sizes)}</td><td class="r"><b>${qty(String(a.stock))}</b>${a.hold ? html`<br><small>${qty(String(a.hold))} on QC hold</small>` : ''}</td>
+      <td class="r">${a.msl ?? '–'}</td><td class="r">${a.avg_sale ? qty(String(a.avg_sale)) : '–'}</td><td class="r">${a.pending ? html`<b>${qty(String(a.pending))}</b>` : '–'}</td><td>${chip(a.status)}</td>
+      <td><button class="sm ${o ? 'primary' : ''}" data-act="sm-fg-open" data-id="${a.style_id}">${o ? 'Hide' : 'Details'}</button></td></tr>${o ? detail(a) : ''}`; })}</tbody></table></div>${rows.length ? '' : html`<p class="empty">Nothing matches.</p>`}</section>`;
 }
+const fg = { brand: '', cat: '', art: '' };
 
 export async function mslView(): Promise<Raw> {
   const d = await read(async (db) => ({ levels: await lv.stockLevels(db, uid()), edit: await can(db, uid(), 'item.edit', ANY) }));
@@ -158,6 +170,7 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
   return false;
 }
 export async function onChange(t: HTMLElement): Promise<boolean> {
+  if (t.id === 'fg-brand' || t.id === 'fg-cat' || t.id === 'fg-art') { const v = (t as HTMLSelectElement).value; if (t.id === 'fg-brand') { fg.brand = v; fg.art = ''; } else if (t.id === 'fg-cat') { fg.cat = v; fg.art = ''; } else fg.art = v; await R.render(); return true; }
   if (t.id === 'sm-wh') { st.wh = (t as HTMLSelectElement).value; st.shelf = ''; await R.render(); return true; }
   return false;
 }

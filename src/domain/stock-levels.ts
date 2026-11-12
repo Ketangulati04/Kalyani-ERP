@@ -177,15 +177,23 @@ export const setTypeLevels = govern('mtype.levels', setTypeLevelsNow, async (ctx
 export async function fgLevels(db: Db, userId: string) {
   if (!(await can(db, userId, 'item.view', ANY))) return null;
   const rows = (await db.query(`SELECT i.id, i.code, i.name, i.stock_unit AS unit, i.version, i.status AS item_status, i.min_stock::float AS msl, i.reorder_level::float AS rl, i.reorder_qty::float AS rq,
-      s.id AS style_id, s.code AS style_code, s.name AS style_name, k.size, k.colour_code AS colour,
+      s.id AS style_id, s.code AS style_code, s.name AS style_name, k.size, k.colour_code AS colour, k.cup, COALESCE(co.name, k.colour_code) AS colour_name,
+      s.brand_id, s.category_id, b.name AS brand, pc.name AS category, s.sizes AS style_sizes, s.cups AS style_cups,
+      -- sold: dispatched in the last 6 months; pending: ordered by customers and not yet dispatched
+      COALESCE((SELECT sum(dl.qty) FROM dispatch_line dl JOIN dispatch dp ON dp.id=dl.dispatch_id JOIN so_line sl ON sl.id=dl.so_line_id WHERE sl.item_id=i.id AND dp.dispatched_at >= now() - interval '6 months'),0)::float AS sold6,
+      COALESCE((SELECT sum(sl.qty - sl.dispatched_qty) FROM so_line sl JOIN sales_order so ON so.id=sl.so_id WHERE sl.item_id=i.id AND so.status IN ('approval_pending','confirmed','part_dispatched')),0)::float AS pending,
       COALESCE((SELECT sum(qty) FROM stock_ledger l WHERE l.item_id=i.id AND l.status='ACCEPTED'),0)::float AS stock,
       COALESCE((SELECT sum(qty) FROM stock_ledger l WHERE l.item_id=i.id AND l.status='HOLD'),0)::float AS hold, 0::float AS on_order
-    FROM sku k JOIN item i ON i.id=k.item_id JOIN product_style s ON s.id=k.style_id ORDER BY s.code, k.colour_code, k.size`)).rows as Row[];
+    FROM sku k JOIN item i ON i.id=k.item_id JOIN product_style s ON s.id=k.style_id LEFT JOIN brand b ON b.id=s.brand_id LEFT JOIN product_category pc ON pc.id=s.category_id
+    LEFT JOIN colour co ON co.code=k.colour_code ORDER BY s.code, k.colour_code, k.cup, k.size`)).rows as Row[];
   const styles = new Map<string, Row[]>(); for (const r of rows) styles.set(r.style_id, [...(styles.get(r.style_id) ?? []), levelRow(r)]);
   return [...styles.values()].map((skus) => {
     const add = (k: string) => skus.reduce((a, x) => a + (x[k] ?? 0), 0);
     const has = (k: string) => skus.some((x) => x[k] != null);
     const total = levelRow({ stock: add('stock'), hold: add('hold'), on_order: 0, msl: has('msl') ? add('msl') : null, rl: has('rl') ? add('rl') : null, rq: has('rq') ? add('rq') : null });
-    return { style_id: skus[0].style_id, code: skus[0].style_code, name: skus[0].style_name, unit: skus[0].unit, ...total, skus };
+    const f = skus[0]; const uniq = (k: string) => [...new Set(skus.map((x) => x[k]).filter((x) => x !== '' && x != null))];
+    return { style_id: f.style_id, code: f.style_code, name: f.style_name, unit: f.unit, brand_id: f.brand_id, category_id: f.category_id, brand: f.brand, category: f.category,
+      colours: uniq('colour_name'), cups: uniq('cup'), sizes: (f.style_sizes as string[] | null)?.length ? f.style_sizes : uniq('size'),
+      avg_sale: Math.round(add('sold6') / 6), pending: add('pending'), ...total, skus };
   });
 }
