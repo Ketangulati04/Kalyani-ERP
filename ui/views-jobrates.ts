@@ -1,4 +1,4 @@
-// Sub-contracting rates: what job workers charge. Stitching and cutting are paid per piece of an article; dyeing per kilo or metre of
+// Sub-contracting rates: what job workers charge. Stitching is paid per piece of an article; dyeing per kilo or metre of
 // a fabric. One person proposes a rate, another approves it (Approvals → Sub-contracting rates).
 import { html, money, dateOnly, type Raw } from './lib.js';
 import { uid, read, val, act, head, denied, R, opts, todayIso } from './ctx.js';
@@ -9,10 +9,10 @@ import { can } from '../src/core/permissions.js';
 
 const ANY = { anySite: true } as const;
 type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-type Proc = 'Stitching' | 'Dyeing' | 'Cutting' | 'Other';
-const PROCS: Proc[] = ['Stitching', 'Dyeing', 'Cutting', 'Other'];
+type Proc = 'Stitching' | 'Dyeing' | 'Other';
+const PROCS: Proc[] = ['Stitching', 'Dyeing', 'Other'];
 const MAIN = ['stitching', 'dyeing', 'cutting'];
-const perArticle = (p: Proc) => p === 'Stitching' || p === 'Cutting';
+const perArticle = (p: Proc) => p === 'Stitching';
 /** Is this job-work rate on this tab? "Other" holds processes on materials such as compacting or printing. */
 const onTab = (r: Row, p: Proc) => { const x = (r.process ?? '').toLowerCase(); return p === 'Other' ? !MAIN.includes(x) && !r.style_id : x === p.toLowerCase() && (perArticle(p) ? !!r.style_id : !r.style_id); };
 const st = { open: new Set<string>(), proc: 'Stitching' as Proc, vendor: '', brand: '', art: '', q: '', newOpen: false, all: false };
@@ -71,7 +71,7 @@ export async function jobRatesView(): Promise<Raw> {
       <label>Quotation number <small>(optional)</small><input id="jr-n-ref" /></label><label>Note <small>(optional)</small><input id="jr-n-note" /></label></div>
     <p class="sub">The rate is used once someone else approves it under Approvals → Sub-contracting rates. A newer approved rate ends the old one the day before it starts.</p>
     <div class="row"><button class="primary" type="submit">Propose rate</button><button type="button" data-act="jr-new">Cancel</button></div></form>` : '';
-  return html`${head('Sub-contracting rates', 'What job workers charge: stitching and cutting per piece of an article, dyeing and other processes (compacting, printing…) per kilo or metre of fabric. One person proposes a rate, another approves it.', d.propose ? html`<button class="primary" data-act="jr-new">New ${p === 'Other' ? 'job-work' : p.toLowerCase()} rate</button>` : undefined)}
+  return html`${head('Sub-contracting rates', 'What job workers charge: stitching per piece of an article, dyeing and other processes (compacting, printing…) per kilo or metre of fabric. One person proposes a rate, another approves it.', d.propose ? html`<button class="primary" data-act="jr-new">New ${p === 'Other' ? 'job-work' : p.toLowerCase()} rate</button>` : undefined)}
     ${tabs}${form}<section class="card">${filters}${table}</section>`;
 }
 

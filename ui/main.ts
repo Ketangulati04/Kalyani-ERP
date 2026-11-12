@@ -58,7 +58,7 @@ const GROUPS: { title: string; key: 'vendor' | 'approve' | 'stock' | 'sampling' 
     { id: 'bomapprovals', label: 'BOM approvals', hint: 'New and edited BOMs' },
     { id: 'fgrateapprovals', label: 'FG rate approval', hint: 'WSP and MRP changes' },
     { id: 'purchaserateapprovals', label: 'Purchase rate approval', hint: 'Vendor material prices' },
-    { id: 'jobrateapprovals', label: 'Sub-contracting rate approval', hint: 'Stitching, cutting, dyeing rates' },
+    { id: 'jobrateapprovals', label: 'Sub-contracting rate approval', hint: 'Stitching, dyeing rates' },
     { id: 'vendorapprovals', label: 'Vendor approval', hint: 'New vendors and vendor changes' },
     { id: 'approvals', label: 'Other masters', hint: 'Materials, warehouses' } ] },
   { title: 'Stock management', key: 'stock', items: [
@@ -75,7 +75,7 @@ const GROUPS: { title: string; key: 'vendor' | 'approve' | 'stock' | 'sampling' 
     { id: 'costing', label: 'Costing', hint: 'BOM cost, expenses and margins' },
     { id: 'vendors', label: 'Vendors', hint: 'Who you buy from' },
     { id: 'rates', label: 'Purchase rates', hint: 'Material and finished goods prices' },
-    { id: 'jobrates', label: 'Sub-contracting rates', hint: 'Stitching, dyeing, cutting' },
+    { id: 'jobrates', label: 'Sub-contracting rates', hint: 'Stitching, dyeing, other processes' },
     { id: 'finished', label: 'Finished goods', hint: 'Articles: colours, sizes, prices, barcodes' },
     { id: 'brands', label: 'Brands', hint: 'Kalyani, Maashie and others' },
     { id: 'categories', label: 'Categories', hint: 'Bra, brief, vest… with HSN' },
