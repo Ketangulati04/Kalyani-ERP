@@ -1,6 +1,6 @@
 // Stock management: MSL (minimum stock, reorder level and quantity for every material) and the warehouse layout
 // (rows, racks and shelves, and which article sits on which shelf in what quantity).
-import { html, qty, esc, type Raw } from './lib.js';
+import { html, qty, esc, dateOnly, type Raw } from './lib.js';
 import { uid, read, val, act, head, denied, R, opts, S } from './ctx.js';
 import * as wh from '../src/domain/warehouses.js';
 import * as lv from '../src/domain/stock-levels.js';
@@ -43,11 +43,18 @@ export async function mslFgView(): Promise<Raw> {
   const rows = all.filter((a) => inBC(a) && (!fg.art || a.style_id === fg.art) && (!st.lvl || a.status === st.lvl || (a.skus as Row[]).some((k) => k.status === st.lvl)));
   const skus = rows.flatMap((a) => a.skus as Row[]);
   const list = (xs: string[]) => (xs.length ? html`<small>${xs.join(', ')}</small>` : html`<small class="muted">–</small>`);
-  const detail = (a: Row) => { const ks = a.skus as Row[]; const hasCup = ks.some((k) => k.cup);
-    return html`<tr class="rt-sub"><td colspan="10"><div class="scroll"><table class="mini"><thead><tr>${hasCup ? html`<th>Cup</th>` : ''}<th>Colour</th><th>Size</th><th>SKU</th><th class="r">Stock</th><th class="r">On QC hold</th><th class="r">Avg monthly sale</th><th class="r">Pending orders</th><th>MSL</th><th>Make at</th><th>Make qty</th><th>Level</th><th class="r">Make</th></tr></thead>
-    <tbody>${ks.map((k) => html`<tr>${hasCup ? html`<td>${k.cup || '–'}</td>` : ''}<td>${k.colour_name}</td><td>${k.size}</td><td><small class="mono">${k.code}</small></td><td class="r">${qty(String(k.stock))}</td><td class="r">${k.hold ? qty(String(k.hold)) : '–'}</td>
-      <td class="r">${k.sold6 ? qty(String(Math.round(k.sold6 / 6))) : '–'}</td><td class="r">${k.pending ? qty(String(k.pending)) : '–'}</td>
-      <td>${levelBox(d.edit, k.id, 'msl', k.msl, k.code)}</td><td>${levelBox(d.edit, k.id, 'rl', k.rl, k.code)}</td><td>${levelBox(d.edit, k.id, 'rq', k.rq, k.code)}</td><td>${chip(k.status)}</td><td class="r">${k.buy ? html`<b>${qty(String(k.buy))}</b>` : '–'}</td></tr>`)}</tbody></table></div></td></tr>`; };
+  const detail = (a: Row) => { const ks = a.skus as Row[]; const hasCup = ks.some((k) => k.cup); const se = a.seasons as Row;
+    const n = (x: number) => (x ? qty(String(x)) : html`<small class="muted">0</small>`);
+    return html`<tr class="rt-sub"><td colspan="10"><div class="scroll"><table class="mini msl-detail"><thead>
+      <tr><th rowspan="2">Colour</th>${hasCup ? html`<th rowspan="2">Cup</th>` : ''}<th rowspan="2">Size</th><th rowspan="2">SKU</th><th colspan="2" class="c">${se.summer.label}</th><th colspan="2" class="c">${se.winter.label}</th>
+        <th rowspan="2" class="r">Current MSL</th><th rowspan="2" class="r">Last MSL</th><th rowspan="2">Revised on</th><th rowspan="2" class="r" title="Sale during the lead time (${a.lead} days) at last year's pace for the season coming up">Suggested MSL</th><th rowspan="2">New MSL</th></tr>
+      <tr><th class="r">Order</th><th class="r">Sale</th><th class="r">Order</th><th class="r">Sale</th></tr></thead>
+    <tbody>${ks.map((k) => html`<tr><td>${k.colour_name}</td>${hasCup ? html`<td>${k.cup || '–'}</td>` : ''}<td>${k.size}</td><td><small class="mono">${k.code}</small></td>
+      <td class="r">${n(k.ord_s)}</td><td class="r">${n(k.sale_s)}</td><td class="r">${n(k.ord_w)}</td><td class="r">${n(k.sale_w)}</td>
+      <td class="r"><b>${k.msl ?? '–'}</b></td><td class="r">${k.msl_prev ?? '–'}</td><td>${k.msl_revised_on ? dateOnly(k.msl_revised_on) : '–'}</td>
+      <td class="r">${k.suggested ?? '–'}${k.suggested != null && k.suggested !== k.msl ? html` <button class="sm ghost" data-act="sm-fg-use" data-id="${k.id}" data-v="${k.suggested}" title="Put the suggestion in the New MSL box">use</button>` : ''}</td>
+      <td>${d.edit ? html`<input class="nm" data-lvx="${k.id}|msl" value="${k.msl ?? ''}" inputmode="decimal" aria-label="New MSL ${esc(k.code)}" />` : html`${k.msl ?? '–'}`}</td></tr>`)}</tbody></table></div>
+      ${d.edit ? html`<div class="row"><button class="sm" data-act="sm-fg-useall" data-id="${a.style_id}">Use all suggestions</button><button class="sm primary" data-act="sm-fg-save">Save new MSL</button><small class="sub">Order: pieces customers ordered in the season. Sale: pieces dispatched. Suggested MSL covers ${a.lead} days of sale (the production lead time) at last year's pace for the season coming up.</small></div>` : ''}</td></tr>`; };
   return html`${head('Finished goods MSL', 'Each article with its cups, colours and sizes: stock that passed quality, the MSL, the average monthly sale (dispatches over the last 6 months) and customer orders not yet dispatched. Details shows every cup, colour and size, where the levels are set.', d.edit ? html`<button class="primary" data-act="sm-fg-save">Save levels</button>` : undefined)}
     ${tiles((s) => skus.filter((k) => k.status === s).length)}
     <section class="card"><div class="row"><select id="fg-brand" aria-label="Brand">${opts(uniq('brand_id', 'brand'), fg.brand, 'All brands')}</select>
@@ -142,6 +149,8 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
       });
       return true;
     }
+    case 'sm-fg-use': { const e = document.querySelector(`input[data-lvx="${id}|msl"]`) as HTMLInputElement | null; if (e) e.value = (t.closest('[data-v]') as HTMLElement).dataset.v ?? ''; return true; }
+    case 'sm-fg-useall': { t.closest('tr.rt-sub')?.querySelectorAll('[data-act="sm-fg-use"]').forEach((b) => { const x = b as HTMLElement; const e = document.querySelector(`input[data-lvx="${x.dataset.id}|msl"]`) as HTMLInputElement | null; if (e) e.value = x.dataset.v ?? ''; }); return true; }
     case 'sm-fg-open': if (st.open.has(id)) st.open.delete(id); else st.open.add(id); await R.render(); return true;
     case 'sm-type-save': {
       const vals = collect();
@@ -155,8 +164,10 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
       const vals = collect();
       await act('Stock levels saved', async (c) => { let last: unknown; for (const [iid, x] of vals) {
         const cur = (await c.db.query('SELECT version, min_stock::float AS msl, reorder_level::float AS rl, reorder_qty::float AS rq FROM item WHERE id=$1', [iid])).rows[0];
-        if (same(x.msl, cur.msl) && same(x.rl, cur.rl) && same(x.rq, cur.rq)) continue;
-        last = await lv.setStockLevels(c, { itemId: iid, expectedVersion: cur.version, minStock: x.msl, reorderLevel: x.rl, reorderQty: x.rq }); } return last; });
+        if (same(x.msl ?? '', cur.msl) && (x.rl === undefined || same(x.rl, cur.rl)) && (x.rq === undefined || same(x.rq, cur.rq))) continue;
+        // a higher MSL lifts the make-at level with it, so stock is made before it falls below the minimum
+        const rl = x.rl ?? (x.msl && cur.rl != null && cur.rl < Number(x.msl) ? x.msl : undefined);
+        last = await lv.setStockLevels(c, { itemId: iid, expectedVersion: cur.version, minStock: x.msl, reorderLevel: rl, reorderQty: x.rq }); } return last; });
       return true;
     }
     case 'sm-add': { const n = Number((document.getElementById(`wh-n-${id}`) as HTMLInputElement).value); await act('Added', (c) => wh.addPlaces(c, { parentId: id, count: n })); return true; }

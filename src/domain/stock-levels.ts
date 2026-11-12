@@ -92,7 +92,8 @@ async function setStockLevelsNow(ctx: Ctx, i: { itemId: string; expectedVersion:
   };
   const min = v(i.minStock, it.min_stock, 'MSL'), rl = v(i.reorderLevel, it.reorder_level, 'Reorder level'), rq = v(i.reorderQty, it.reorder_qty, 'Reorder quantity', true);
   if (min != null && rl != null && Number(rl) < Number(min)) throw badRequest(`The reorder level (${rl}) is below the MSL (${min}). Reorder before stock reaches the minimum`);
-  const r = (await ctx.db.query('UPDATE item SET min_stock=$2, reorder_level=$3, reorder_qty=$4, version=version+1 WHERE id=$1 RETURNING *', [it.id, min, rl, rq])).rows[0];
+  const changed = (min == null ? null : Number(min)) !== (it.min_stock == null ? null : Number(it.min_stock));
+  const r = (await ctx.db.query(`UPDATE item SET min_stock=$2, reorder_level=$3, reorder_qty=$4, version=version+1${changed ? ', msl_prev=min_stock, msl_revised_on=CURRENT_DATE' : ''} WHERE id=$1 RETURNING *`, [it.id, min, rl, rq])).rows[0];
   await audit(ctx, { action: 'item.levels', entityType: 'item', entityId: it.id, before: { msl: it.min_stock, reorder: it.reorder_level, qty: it.reorder_qty }, after: { msl: min, reorder: rl, qty: rq } });
   return r;
 }
@@ -174,9 +175,29 @@ export const setTypeLevels = govern('mtype.levels', setTypeLevelsNow, async (ctx
   ({ entityType: 'material_type', entityId: i.typeId, summary: `Stock levels of type ${await label(ctx.db, 'material_type', i.typeId)}: MSL ${i.minStock || '–'}, reorder at ${i.reorderLevel || '–'}, qty ${i.reorderQty || '–'}` }));
 
 /** Finished goods: every SKU of every article with its own MSL, and each article's SKUs added up. "Coming" = still to finish on open production orders. */
+/**
+ * The two seasons of the year: April–September and October–March. For each, the last one that has ended, as [from, to) dates,
+ * and which one is coming (the one today falls in, judged by last year's figures).
+ */
+export function seasons(today: string) {
+  const y = Number(today.slice(0, 4)), m = Number(today.slice(5, 7));
+  const summerY = m >= 10 ? y : y - 1;                    // Apr–Sep that has ended
+  const winterY = m >= 4 ? y - 1 : y - 2;                 // Oct (winterY) – Mar (winterY+1) that has ended
+  return {
+    summer: { from: `${summerY}-04-01`, to: `${summerY}-10-01`, label: `Apr–Sep ${summerY}` },
+    winter: { from: `${winterY}-10-01`, to: `${winterY + 1}-04-01`, label: `Oct ${winterY} – Mar ${winterY + 1}` },
+    coming: (m >= 4 && m <= 9 ? 'summer' : 'winter') as 'summer' | 'winter',
+  };
+}
+
 export async function fgLevels(db: Db, userId: string) {
   if (!(await can(db, userId, 'item.view', ANY))) return null;
-  const rows = (await db.query(`SELECT i.id, i.code, i.name, i.stock_unit AS unit, i.version, i.status AS item_status, i.min_stock::float AS msl, i.reorder_level::float AS rl, i.reorder_qty::float AS rq,
+  const today = (await db.query('SELECT CURRENT_DATE::text AS d')).rows[0].d as string;
+  const se = seasons(today);
+  const lead = Number((await db.query('SELECT lead_days FROM plan_setting')).rows[0]?.lead_days ?? 21);
+  const ord = (a: string, b: string) => `COALESCE((SELECT sum(sl.qty) FROM so_line sl JOIN sales_order so ON so.id=sl.so_id WHERE sl.item_id=i.id AND so.status <> 'cancelled' AND so.created_at >= ${a}::date AND so.created_at < ${b}::date),0)::float`;
+  const sold = (a: string, b: string) => `COALESCE((SELECT sum(dl.qty) FROM dispatch_line dl JOIN dispatch dp ON dp.id=dl.dispatch_id JOIN so_line sl ON sl.id=dl.so_line_id WHERE sl.item_id=i.id AND dp.dispatched_at >= ${a}::date AND dp.dispatched_at < ${b}::date),0)::float`;
+  const rows = (await db.query(`SELECT ${ord('$1', '$2')} AS ord_s, ${sold('$1', '$2')} AS sale_s, ${ord('$3', '$4')} AS ord_w, ${sold('$3', '$4')} AS sale_w, i.msl_prev::float AS msl_prev, i.msl_revised_on::text AS msl_revised_on, i.id, i.code, i.name, i.stock_unit AS unit, i.version, i.status AS item_status, i.min_stock::float AS msl, i.reorder_level::float AS rl, i.reorder_qty::float AS rq,
       s.id AS style_id, s.code AS style_code, s.name AS style_name, k.size, k.colour_code AS colour, k.cup, COALESCE(co.name, k.colour_code) AS colour_name,
       s.brand_id, s.category_id, b.name AS brand, pc.name AS category, s.sizes AS style_sizes, s.cups AS style_cups,
       -- sold: dispatched in the last 6 months; pending: ordered by customers and not yet dispatched
@@ -185,7 +206,13 @@ export async function fgLevels(db: Db, userId: string) {
       COALESCE((SELECT sum(qty) FROM stock_ledger l WHERE l.item_id=i.id AND l.status='ACCEPTED'),0)::float AS stock,
       COALESCE((SELECT sum(qty) FROM stock_ledger l WHERE l.item_id=i.id AND l.status='HOLD'),0)::float AS hold, 0::float AS on_order
     FROM sku k JOIN item i ON i.id=k.item_id JOIN product_style s ON s.id=k.style_id LEFT JOIN brand b ON b.id=s.brand_id LEFT JOIN product_category pc ON pc.id=s.category_id
-    LEFT JOIN colour co ON co.code=k.colour_code ORDER BY s.code, k.colour_code, k.cup, k.size`)).rows as Row[];
+    LEFT JOIN colour co ON co.code=k.colour_code ORDER BY s.code, k.colour_code, k.cup, k.size`, [se.summer.from, se.summer.to, se.winter.from, se.winter.to])).rows as Row[];
+  // suggested MSL: what sells in the time it takes to make more (the plan's lead time), at last year's pace for the season coming up
+  for (const r of rows) {
+    const coming = se.coming === 'summer' ? r.sale_s : r.sale_w, other = se.coming === 'summer' ? r.sale_w : r.sale_s;
+    const perMonth = (coming || other) / 6;
+    r.suggested = perMonth > 0 ? Math.ceil(perMonth * lead / 30) : null;
+  }
   const styles = new Map<string, Row[]>(); for (const r of rows) styles.set(r.style_id, [...(styles.get(r.style_id) ?? []), levelRow(r)]);
   return [...styles.values()].map((skus) => {
     const add = (k: string) => skus.reduce((a, x) => a + (x[k] ?? 0), 0);
@@ -195,5 +222,5 @@ export async function fgLevels(db: Db, userId: string) {
     return { style_id: f.style_id, code: f.style_code, name: f.style_name, unit: f.unit, brand_id: f.brand_id, category_id: f.category_id, brand: f.brand, category: f.category,
       colours: uniq('colour_name'), cups: uniq('cup'), sizes: (f.style_sizes as string[] | null)?.length ? f.style_sizes : uniq('size'),
       avg_sale: Math.round(add('sold6') / 6), pending: add('pending'), ...total, skus };
-  });
+  }).map((a) => Object.assign(a, { seasons: se, lead }));
 }

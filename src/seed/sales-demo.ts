@@ -31,11 +31,20 @@ export async function seedFgSales(w: World) {
     }
   };
   // dispatched: one order a month for the last six months (a bit over 5 months back so all fall inside the window)
-  for (let m = 1; m <= 6; m++) {
-    const lines = sold.map((k, i) => { const qty = 6 + ((i * 7 + m * 5) % 30); return { k, qty, done: qty }; });
+  // 14 months back, so both seasons (Apr–Sep and Oct–Mar) have a full year; briefs and vests sell more in summer, bras a little more in winter.
+  // Orders are sometimes shipped short, so orders and sales differ.
+  const now = new Date();
+  for (let m = 1; m <= 14; m++) {
+    const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - m, 15)).getUTCMonth() + 1;
+    const summer = month >= 4 && month <= 9;
+    const lines = sold.map((k, i) => { const bra = /^K[LP]-[12]0/.test(k.style as string); const f = summer ? (bra ? 0.9 : 1.3) : (bra ? 1.15 : 0.75);
+      const qty = Math.round((6 + ((i * 7 + m * 5) % 30)) * f); return { k, qty, done: (i + m) % 5 === 0 ? Math.round(qty * 0.8) : qty }; });
     await order('dispatched', m - 0.5, customers[m % 2], lines);
   }
   // open orders: confirmed and not yet sent, and one half sent
   await order('confirmed', 0, customers[0], sold.filter((_, i) => i % 3 === 0).map((k, i) => ({ k, qty: 24 + (i % 4) * 12, done: 0 })));
   await order('part_dispatched', 0, customers[1], sold.filter((_, i) => i % 4 === 1).map((k) => ({ k, qty: 40, done: 20 })));
+  // an earlier MSL revision on some SKUs, so Last MSL and Revised on show
+  await q(`UPDATE item SET msl_prev = GREATEST(round(min_stock * 0.75), 1), msl_revised_on = DATE '2026-07-15'
+    WHERE min_stock IS NOT NULL AND id IN (SELECT item_id FROM sku) AND (abs(hashtext(code)) % 2) = 0`);
 }
