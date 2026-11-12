@@ -1,6 +1,7 @@
 import type { World } from './demo.js';
 import * as masters from '../domain/masters.js';
 import * as bom from '../domain/bom.js';
+import * as md from '../domain/master-data.js';
 import { setOwnerApproval } from '../core/governance.js';
 
 /** Browser demo only: stitching and cutting rates per article (one new rate waiting for approval), and an article price change waiting for the owner. */
@@ -19,6 +20,10 @@ export async function seedJobRates(w: World) {
     await rate('Stitching', code, stitch, '2026-04-01'); await rate('Cutting', code, cut, '2026-04-01');
   }
   await rate('Stitching', 'KL-101', '15.75', '2026-12-01', false);   // a new stitching rate waiting for approval
+  // a new vendor sent for approval: finance verifies the bank, then commercial approves
+  const nv = await w.as('buy', (c) => md.createParty(c, { name: 'Vardhman Threads', role: 'vendor', supplies: ['raw'], gstin: '03AABCV1234F1Z5', pan: 'AABCV1234F', city: 'Ludhiana', state: 'Punjab', phone: '9814012345', paymentDays: 45,
+    bankAccount: '50100223344556', contact: { name: 'Harpreet Singh', phone: '9814012346', role: 'Sales' } } as never)) as { id: string; version: number };
+  await w.as('buy', (c) => masters.submitPartner(c, { partnerId: nv.id, expectedVersion: nv.version }));
   // a WSP and MRP change by the master-data steward, waiting for the owner
   const kl = (await q(`SELECT id, version, rate::text, mrp::text FROM product_style WHERE code='KP-520'`))[0];
   if (kl) {

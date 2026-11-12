@@ -5,6 +5,7 @@ import * as gov from '../src/core/governance.js';
 import * as bom from '../src/domain/bom.js';
 import * as rates from '../src/domain/rates.js';
 import * as masters from '../src/domain/masters.js';
+import * as md from '../src/domain/master-data.js';
 import { money } from './lib.js';
 import { can } from '../src/core/permissions.js';
 import { when } from './lib.js';
@@ -15,11 +16,11 @@ const st = { status: 'pending' as string, open: '' as string };
 const TONE: Record<string, string> = { pending: 'warn', approved: 'ok', rejected: 'bad', withdrawn: 'neutral' };
 
 const FG = new Set(['product_style', 'sku', 'sku_pack', 'brand', 'product_category', 'colour']);
-type Scope = 'fg' | 'bom' | 'other' | 'fgrate';
+type Scope = 'fg' | 'bom' | 'other' | 'fgrate' | 'vendor';
 const num = (v: unknown) => (v == null || v === '' ? null : Number(v));
 /** An article change that moves its WSP or MRP: these go to the FG rate tab. */
 const priceChange = (r: Row) => r.entity_type === 'product_style' && r.before && r.args && ((r.args.rate !== undefined && num(r.args.rate) !== num(r.before.rate)) || (r.args.mrp !== undefined && num(r.args.mrp) !== num(r.before.mrp)));
-const inScope = (t: string, k: Scope, r?: Row) => (k === 'fg' ? FG.has(t) && !(r && priceChange(r)) : k === 'bom' ? t === 'bom' : k === 'fgrate' ? !!r && priceChange(r) : !FG.has(t) && t !== 'bom' && t !== 'rate');
+const inScope = (t: string, k: Scope, r?: Row) => (k === 'fg' ? FG.has(t) && !(r && priceChange(r)) : k === 'bom' ? t === 'bom' : k === 'fgrate' ? !!r && priceChange(r) : k === 'vendor' ? t === 'partner' || t === 'partner_address' || t === 'partner_contact' : !FG.has(t) && t !== 'bom' && t !== 'rate' && !t.startsWith('partner'));
 
 /** The owner's master requests of one kind: finished goods, BOM approvals, or every other master. */
 async function changes(k: Scope) {
@@ -84,10 +85,28 @@ async function rateApprovals(kind: 'purchase' | 'job'): Promise<Raw> {
 export const purchaseRateApprovalsView = () => rateApprovals('purchase');
 export const jobRateApprovalsView = () => rateApprovals('job');
 
+/** New vendors waiting for bank verification and approval, and changes to vendors waiting for the owner. */
+export async function vendorApprovalsView(): Promise<Raw> {
+  const d = await read(async (db) => ({
+    waiting: (await db.query(`SELECT p.id, p.code, p.name, p.version, p.gstin, p.supplies, p.is_vendor, p.is_subcontractor, p.bank_account IS NOT NULL AS has_bank, p.bank_verified_by IS NOT NULL AS bank_ok, p.created_by, p.created_at, u.display_name AS creator
+      FROM partner p LEFT JOIN app_user u ON u.id=p.created_by WHERE p.status='verification' AND (p.is_vendor OR p.is_subcontractor) ORDER BY p.created_at`)).rows as Row[],
+    bank: await can(db, uid(), 'partner.bank.approve', ANY), approve: await can(db, uid(), 'partner.trade.approve', ANY) }));
+  const { d: ch, sw, body } = await changes('vendor');
+  const me = uid();
+  return html`${head('Vendor approval', 'New vendors sent for approval: finance verifies the bank details, then a commercial approver makes the vendor active (never the person who added it). Changes to existing vendors made by someone else wait for the owner below.', sw)}
+    <section class="card"><h2>New vendors (${d.waiting.length})</h2>${d.waiting.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Vendor</th><th>Supplies</th><th>GSTIN</th><th>Added by</th><th>Bank</th><th></th></tr></thead><tbody>${d.waiting.map((p) => html`<tr>
+      <td><b>${p.name}</b><br><small class="mono">${p.code}</small></td><td><small>${((p.supplies ?? []) as string[]).map((x) => md.SUPPLIES[x] ?? x).join(', ') || (p.is_subcontractor ? 'job work' : 'purchase')}</small></td><td class="mono"><small>${p.gstin ?? '–'}</small></td>
+      <td><small>${p.creator ?? '–'}<br>${when(p.created_at)}</small></td>
+      <td>${!p.has_bank ? html`<small class="muted">no bank details</small>` : p.bank_ok ? html`<span class="chip ok">verified</span>` : d.bank && p.created_by !== me ? html`<button class="sm" data-act="av-bank" data-id="${p.id}" data-v="${p.version}">Verify bank</button>` : html`<span class="chip warn">waiting for finance</span>`}</td>
+      <td>${(ch.rows as Row[]).some((c) => c.status === 'pending' && c.entity_id === p.id) ? html`<span class="chip warn">Approved, waiting for the owner</span> ` : d.approve && p.created_by !== me && (!p.has_bank || p.bank_ok) ? html`<button class="sm primary" data-act="av-ok" data-id="${p.id}" data-v="${p.version}">Approve</button>` : p.created_by === me ? html`<small class="muted">someone else approves</small>` : !d.approve ? html`<small class="muted">waiting for an approver</small>` : ''}
+        <a class="link" href="#vendors" data-act="av-open" data-id="${p.id}">Profile</a></td></tr>`)}</tbody></table></div>` : html`<p class="empty">No new vendor is waiting.</p>`}</section>
+    <section class="card"><h2>${ch.owner ? 'Vendor changes waiting for you (owner)' : 'Your vendor changes waiting for the owner'}</h2>${body}</section>`;
+}
+
 /** Every other master: materials and types, vendors, rates, warehouses. */
 export async function approvalsView(): Promise<Raw> {
   const { d, sw, body } = await changes('other');
-  return html`${head('Other masters', d.owner ? `Materials and types, vendors and warehouses changed by someone else. Finished goods, FG rates, BOMs and vendor rates have their own tabs. Approval is ${d.on ? 'on' : 'off'}.` : 'Your master changes waiting for the owner, and what was decided.', sw)}
+  return html`${head('Other masters', d.owner ? `Materials and types and warehouses changed by someone else. Finished goods, FG rates, BOMs and vendor rates have their own tabs. Approval is ${d.on ? 'on' : 'off'}.` : 'Your master changes waiting for the owner, and what was decided.', sw)}
   <section class="card">${body}</section>`;
 }
 
@@ -115,13 +134,16 @@ export async function bomApprovalsView(): Promise<Raw> {
 }
 
 export async function onClick(t: HTMLElement): Promise<boolean> {
-  const b = t.closest('[data-act^="ap-"], [data-act^="ab-"], [data-act^="ar-"]') as HTMLElement | null; if (!b) return false;
+  const b = t.closest('[data-act^="ap-"], [data-act^="ab-"], [data-act^="ar-"], [data-act^="av-"]') as HTMLElement | null; if (!b) return false;
   const id = b.dataset.id ?? '';
   switch (b.dataset.act) {
     case 'ab-open': st.open = st.open === id ? '' : id; await R.render(); return true;
     case 'ab-approve': await act('BOM approved', (c) => bom.approveBom(c, { bomId: id, expectedRev: Number(b.dataset.rev) })); return true;
     case 'ab-return': { const reason = (document.getElementById(`ab-r-${id}`) as HTMLInputElement | null)?.value ?? ''; await act('Returned to the maker', (c) => bom.returnBom(c, { bomId: id, expectedRev: Number(b.dataset.rev), reason })); return true; }
     case 'ab-goto': { const { gotoStyle } = await import('./views-bom.js'); gotoStyle(id); S.view = 'products'; location.hash = '#products'; await R.render(); return true; }
+    case 'av-bank': await act('Bank details verified', (c) => masters.verifyPartnerBank(c, { partnerId: id, expectedVersion: Number(b.dataset.v) })); return true;
+    case 'av-ok': await act('Vendor approved', (c) => masters.approvePartner(c, { partnerId: id, expectedVersion: Number(b.dataset.v) })); return true;
+    case 'av-open': { const mx = await import('./views-masters.js'); mx.openVendor(id); S.view = 'vendors'; location.hash = '#vendors'; await R.render(); return true; }
     case 'ar-ok': await act('Rate approved', (c) => masters.approveRate(c, { rateId: id })); return true;
     case 'ar-no': { const reason = prompt('Why is this rate rejected?') ?? ''; if (reason) await act('Rate rejected', (c) => masters.rejectRate(c, { rateId: id, reason })); return true; }
     case 'ap-filter': st.status = id; await R.render(); return true;

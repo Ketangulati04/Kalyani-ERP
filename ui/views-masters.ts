@@ -17,6 +17,8 @@ const st = {
   importRes: null as null | { created: number; errors: { row: number; message: string }[]; dryRun: boolean; what: string },
 };
 const open = new Set<string>();
+/** Open a vendor's profile (from another screen). */
+export const openVendor = (id: string) => { st.sel.vendor = id; st.ptab = 'account'; };
 const toggle = (k: string) => (open.has(k) ? open.delete(k) : open.add(k));
 const verOf = (table: string, id: string) => read(async (db) => (await db.query(`SELECT version FROM ${table} WHERE id=$1`, [id])).rows[0].version as number);
 const inr = (n: number) => '₹' + n.toLocaleString('en-IN', { maximumFractionDigits: 0 });
