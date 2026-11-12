@@ -77,12 +77,12 @@ export async function finishedView(): Promise<Raw> {
     <select id="ct-fb" aria-label="Brand">${opts(d.brands.map((b) => ({ id: b.id, label: b.name })), f.brand, 'All brands')}</select>
     <select id="ct-fc" aria-label="Category">${opts(d.cats.map((c) => ({ id: c.id, label: c.name })), f.cat, 'All categories')}</select>
     <select id="ct-fs" aria-label="Status">${opts(Object.keys(cat.ARTICLE_STATUS).map((s) => ({ id: s, label: STATUS_LABEL[s] })), f.status, 'Any status')}</select></div>`;
-  const table = list.length ? html`<div class="scroll"><table class="mini fg-table"><thead><tr><th>Article</th><th>Brand</th><th>Category</th><th>Commodity</th><th class="r">WSP</th><th class="r">MRP</th>
-      <th>Colours</th><th>Cups</th><th>Sizes</th><th>BOM versions</th><th></th></tr></thead><tbody>${list.map((x) => html`<tr class="pick ${x.id === st.sel ? 'on' : ''}" tabindex="0" data-act="ct-pick" data-id="${x.id}">
-        <td><b class="mono">${x.code}</b>${x.combo_of ? html` <span class="chip info">Combo</span>` : ''} ${sChip(x.status)}<br>${x.name}</td><td>${x.brand ?? '–'}</td><td>${x.category_name ?? x.category ?? '–'}</td><td>${x.commodity ?? '–'}</td>
+  const table = list.length ? html`<div class="scroll"><table class="mini fg-table"><thead><tr><th>Article</th><th>Brand</th><th>Category</th><th class="r">WSP</th><th class="r">MRP</th>
+      <th>Colours</th><th>Cups</th><th>Sizes</th><th>BOM versions</th><th>Status</th><th></th></tr></thead><tbody>${list.map((x) => html`<tr class="pick ${x.id === st.sel ? 'on' : ''}" tabindex="0" data-act="ct-pick" data-id="${x.id}">
+        <td><b class="mono">${x.code}</b>${x.combo_of ? html` <span class="chip info">Combo</span>` : ''}<br>${x.name}</td><td>${x.brand ?? '–'}</td><td>${x.category_name ?? x.category ?? '–'}</td>
         <td class="r">${rs(x.rate)}</td><td class="r"><b>${rs(x.mrp)}</b></td><td>${x.combo_of ? mixText(x) : (x.colours as { name: string }[]).map((c) => c.name).join(', ')}</td><td>${(x.cups as string[]).join(', ') || '–'}</td>
         <td>${sizesText(x.sizes)}</td>
-        <td>${x.n_boms ? html`${x.n_boms} version${x.n_boms === 1 ? '' : 's'}<br><small>${x.active_version ? `v${x.active_version} in use` : x.open_status ? `being prepared` : 'none approved'}</small>` : html`<small class="muted">none</small>`}</td>
+        <td>${x.n_boms ? html`${x.n_boms} version${x.n_boms === 1 ? '' : 's'}<br><small>${x.active_version ? `v${x.active_version} in use` : x.open_status ? `being prepared` : 'none approved'}</small>` : html`<small class="muted">none</small>`}</td><td>${sChip(x.status)}</td>
         <td class="r"><button class="sm" data-act="ct-view" data-id="${x.id}">View</button>${d.create ? html` <button class="sm" data-act="ct-editrow" data-id="${x.id}">Edit</button>` : ''}</td></tr>`)}</tbody></table></div>` : html`<p class="empty">No articles match.</p>`;
   const packs = html`<section class="card"><div class="row between"><h2>Packs</h2><a href="#products" data-view="products" class="link">Make packs in Products → BOM &amp; packs →</a></div>
     <p class="sub">Final boxes made on the BOM &amp; packs screen: a pack holds one or more SKUs and is sold as one item. Each gets its own barcode when it is made.</p>
