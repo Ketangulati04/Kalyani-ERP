@@ -166,3 +166,21 @@ describe('BOM by stage, with sub-contracting', () => {
     expect(saved.rev).toBeGreaterThan(b.rev);
   });
 });
+
+describe('new or edited BOM, used only after approval', () => {
+  it('a blank new BOM or an edit (a copy) waits in BOM approvals; the old one stays in use until approved', async () => {
+    const s = await w.as('md', (c) => bom.createStyle(c, { code: 'AP-01', name: 'Approval test', sizes: ['M'], colours: [{ code: 'BLK', name: 'Black' }] }));
+    await w.as('md', (c) => bom.createSkus(c, { styleId: s.id }));
+    const v1 = await w.as('md', (c) => bom.startBom(c, { styleId: s.id, blank: true }));
+    const s1 = await w.as('md', (c) => bom.saveBomLines(c, { bomId: v1.id, expectedRev: v1.rev, lines: [{ itemId: blackFab, qty: '0.3' }] }));
+    const sub = await w.as('md', (c) => bom.submitBom(c, { bomId: v1.id, expectedRev: s1.rev }));
+    const list = await bom.bomApprovals(w.pool, uid('eng'));
+    expect(list.waiting.find((b) => b.id === v1.id)).toMatchObject({ code: 'AP-01', version: 1, active_version: null });
+    await w.as('eng', (c) => bom.approveBom(c, { bomId: v1.id, expectedRev: sub.rev }));
+    const v2 = await w.as('md', (c) => bom.startBom(c, { styleId: s.id }));      // edit = copy of v1
+    expect((await bom.getBom(w.pool, uid('md'), v2.id)).lines).toHaveLength(1);
+    expect((await w.pool.query(`SELECT version FROM bom WHERE style_id=$1 AND status='active'`, [s.id])).rows[0].version).toBe(1);
+    const blank = await w.as('md', (c) => bom.discardBom(c, { bomId: v2.id, expectedRev: v2.rev }).then(() => bom.startBom(c, { styleId: s.id, blank: true })));
+    expect((await bom.getBom(w.pool, uid('md'), blank.id)).lines).toHaveLength(0);
+  });
+});

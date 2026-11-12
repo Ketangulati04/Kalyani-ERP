@@ -1,5 +1,6 @@
 import type { World } from './demo.js';
 import * as sm from '../domain/sampling.js';
+import * as bom from '../domain/bom.js';
 import { SWATCH } from './swatches.js';
 
 /** Browser demo only: three new product samples at different stages. */
@@ -14,4 +15,15 @@ export async function seedSamplingDemo(w: World) {
   const b = await w.as('buy', (c) => sm.createProductSample(c, { name: 'Lace hipster brief, 3-pack', categoryId: brief, brandId: kly, source: comfort ? 'vendor' : 'in_house', partnerId: comfort, colours: 'Black, wine, nude', sizes: 'S–XL', fabric: 'Stretch lace 18 cm, cotton gusset', costPrice: '96', targetMrp: '449', photo: { mime: 'image/png', dataBase64: SWATCH.lace } }));
   await w.as('own', (c) => sm.updateProductSample(c, { id: b.id, expectedVersion: b.version, status: 'approved', decision: 'Go ahead for the spring range; 1,200 packs' }));
   await w.as('eng', (c) => sm.createProductSample(c, { name: 'Cotton boy-short, wide waistband', categoryId: brief, brandId: kly, colours: 'Grey melange', sizes: 'S–XXL', fabric: 'Interlock 240 GSM', remarks: 'First proto being cut' }));
+}
+
+/** Browser demo only: an edited BOM of the rib brief waiting in BOM approvals (v1 stays in use). */
+export async function seedBomWaiting(w: World) {
+  const st = (await w.pool.query(`SELECT id FROM product_style WHERE code='BRF-01'`)).rows[0]; if (!st) return;
+  const b = await w.as('md', (c) => bom.startBom(c, { styleId: st.id }));
+  const g = await bom.getBom(w.pool, w.actors.md.id, b.id);
+  const lines = g.lines.map((l) => ({ stage: l.stage, itemId: l.item_id, qty: l.item_code.startsWith('TRM') ? '0.8500' : String(l.qty_t), wastagePct: String(Number(l.wastage_pct)), sizes: l.sizes, colours: l.colours, cups: l.cups,
+    qtyBySize: l.item_code.startsWith('TRM') ? {} : l.qty_by_size, note: l.note ?? undefined, jobWork: l.job_work, jobProcess: l.job_process ?? undefined, jobInputItemId: l.job_input_item_id, jobLossPct: String(Number(l.job_loss_pct)), jobPartnerId: l.job_partner_id }));
+  const s = await w.as('md', (c) => bom.saveBomLines(c, { bomId: b.id, expectedRev: b.rev, lines, notes: 'Picot elastic 0.85 m for every size (new leg finish)' }));
+  await w.as('md', (c) => bom.submitBom(c, { bomId: b.id, expectedRev: s.rev }));
 }

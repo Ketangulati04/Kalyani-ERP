@@ -103,7 +103,10 @@ function bomTab(d: D): Raw {
   if (!d.sel) return html`<section class="card"><p class="empty">Add an article in Masters → Finished goods first.</p></section>`;
   const s = d.sel.style; const sizes = s.sizes as string[]; const cols = s.colours as { code: string; name: string }[]; const cups = (s.cups ?? []) as string[];
   const b = d.bm?.bom; const open = d.sel.boms.find((x) => ['draft', 'submitted'].includes(x.status));
-  const versions = html`<section class="card"><div class="row between"><h2>Versions</h2>${d.create && !open && d.sel.skus.length ? html`<button class="primary" data-act="bm-start">${d.sel.boms.length ? 'Start a new version' : 'Start the BOM'}</button>` : ''}</div>
+  const inUse = d.sel.boms.find((x) => x.status === 'active');
+  const startBtns = d.create && !open && d.sel.skus.length ? html`<div class="row">${inUse ? html`<button class="primary" data-act="bm-start" data-id="edit">Edit BOM (from v${inUse.version})</button>` : ''}<button class="${inUse ? '' : 'primary'}" data-act="bm-start" data-id="new">${d.sel.boms.length ? 'New BOM (blank)' : 'Create BOM'}</button></div>` : '';
+  const versions = html`<section class="card"><div class="row between"><h2>Versions</h2>${startBtns}</div>
+    <p class="sub">A new or edited BOM is a new version. ${inUse ? `v${inUse.version} stays in use until the new one is approved under Approvals → BOM approvals.` : 'It is used once approved under Approvals → BOM approvals.'}${open ? ` v${open.version} is ${open.status === 'submitted' ? 'waiting for approval' : 'being edited'}.` : ''}</p>
     ${d.sel.boms.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Version</th><th>Status</th><th class="r">Lines</th><th>Made by</th><th>Approved</th></tr></thead><tbody>${d.sel.boms.map((x) => html`<tr class="pick ${x.id === st.bomId ? 'on' : ''}" tabindex="0" data-act="bm-pick" data-id="${x.id}"><td>v${x.version}</td><td>${bChip(x.status)}</td><td class="r">${x.n_lines}</td><td>${x.creator ?? ''}</td><td>${x.approved_at ? html`${dateOnly(String(x.effective_from ?? '').slice(0, 10))} by ${x.approver}` : x.return_reason ? html`<span class="warn-t">returned: ${x.return_reason}</span>` : '–'}</td></tr>`)}</tbody></table></div>` : html`<p class="empty">${d.sel.skus.length ? 'No BOM yet.' : 'Create the SKUs on the first tab before starting a BOM.'}</p>`}</section>`;
   if (!b || !d.bm) return html`<div class="card">${stylePicker(d)}</div>${versions}`;
   const editable = b.status === 'draft' && d.create && st.ed;
@@ -141,9 +144,8 @@ function bomTab(d: D): Raw {
   const status = b.status;
   const actions = html`<div class="row">
     ${editable ? html`<button class="primary" data-act="bm-save">Save</button><button data-act="bm-submit">Save and send for approval</button><button class="ghost" data-act="bm-discard">Discard draft</button>` : ''}
-    ${status === 'submitted' && d.approve ? html`<button class="primary" data-act="bm-approve">Approve</button><input id="bm-reason" placeholder="Reason (to return)" aria-label="Reason" /><button data-act="bm-return">Return</button>` : ''}
-    ${status === 'submitted' && !d.approve ? html`<span class="note">Waiting for an approver. The person who made or sent it cannot approve it.</span>` : ''}
-    ${d.create && status === 'active' && !open ? html`<button data-act="bm-start">Start a new version from this</button>` : ''}</div>`;
+    ${status === 'submitted' ? html`<span class="note">Waiting for approval under <a href="#bomapprovals" data-view="bomapprovals" class="link">Approvals → BOM approvals</a>. The person who made or sent it cannot approve it.</span>` : ''}
+    ${d.create && status === 'active' && !open ? html`<button data-act="bm-start" data-id="edit">Edit this BOM</button>` : ''}</div>`;
   const editor = editable ? html`<datalist id="bm-procs">${PROCESSES.map((p) => html`<option value="${p}"></option>`)}</datalist>${bom.STAGES.map((stg) => { const idx = st.ed!.lines.map((l, i) => [l, i] as const).filter(([l]) => l.stage === stg);
       return stageBlock(stg, idx.length ? html`<div class="scroll"><table class="mini bl"><thead><tr><th>Material</th><th class="r">Per piece</th><th class="r">Waste %</th><th>Job work</th><th>Applies to</th><th></th></tr></thead><tbody>${idx.map(([l, i]) => lineRow(l, i))}</tbody></table></div>` : html`<p class="empty">Nothing yet.</p>`); })}
     <label>Notes<input id="bl-notes" value="${st.ed!.notes}" /></label>` : roStatic;
@@ -216,7 +218,7 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
     case 'bm-rowall': { const row = id; const s = await read((db) => bom.getStyle(db, uid(), st.styleId)); const have = new Set(s.skus.map((k) => `${k.colour_code}|${k.size}`)); for (const z of s.style.sizes as string[]) if (!have.has(`${row}|${z}`)) st.pickCells.add(`${row}|${z}`); return done(); }
     case 'bm-makeskus': { const combos = [...st.pickCells].map((k) => { const [colour, size] = k.split('|'); return { colour, size }; }); const r = await act('SKUs created', (c) => bom.createSkus(c, { styleId: st.styleId, combos })); if (r) st.pickCells.clear(); return true; }
     case 'bm-makeall': await act('SKUs created', (c) => bom.createSkus(c, { styleId: st.styleId })); st.pickCells.clear(); return true;
-    case 'bm-start': { const r = await act('New BOM version started', (c) => bom.startBom(c, { styleId: st.styleId })); if (r) { st.bomId = r.id; fresh(); await R.render(); } return true; }
+    case 'bm-start': { const r = await act(id === 'new' ? 'New BOM started. Save it and send it for approval' : 'Editing a copy. The BOM in use stays until this is approved', (c) => bom.startBom(c, { styleId: st.styleId, blank: id === 'new' })); if (r) { st.bomId = r.id; fresh(); await R.render(); } return true; }
     case 'bm-pick': st.bomId = id; st.skuPrev = ''; fresh(); return done();
     case 'bm-prev': st.skuPrev = st.skuPrev === id ? '' : id; return done();
     case 'bm-ladd': if (ed) { ed.lines.forEach((l) => (l.open = false)); ed.lines.push(blank(id || 'CUTTING')); } return done();

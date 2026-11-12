@@ -5,7 +5,7 @@
 import type { Ctx } from '../core/command.js';
 import { govern, label, fieldsOf, type Meta } from '../core/governance.js';
 import type { Db } from '../db/pool.js';
-import { assertCan, assertIndependent, visibleSites } from '../core/permissions.js';
+import { assertCan, assertIndependent, can, visibleSites } from '../core/permissions.js';
 import { audit } from '../core/audit.js';
 import { badRequest, forbidden, invalidState, notFound, staleVersion } from '../core/errors.js';
 import { ARTICLE_STATUS, COMMODITIES, PACKINGS, packPcs, fillEans, getColours, nextEan } from './catalog.js';
@@ -346,18 +346,19 @@ async function loadBom(db: Db, id: string, rev?: number) {
 }
 
 /** Start a new version (a copy of the active one, or of another version). Only one version is edited at a time. */
-export async function startBom(ctx: Ctx, i: { styleId: string; copyFromBomId?: string }) {
+/** blank: a new BOM from nothing; otherwise an edit, i.e. a copy of the version in use (or the one named). Either way it only applies once approved. */
+export async function startBom(ctx: Ctx, i: { styleId: string; copyFromBomId?: string; blank?: boolean }) {
   await assertCan(ctx.db, ctx.actor.id, 'bom.create', ANY);
   const s = (await ctx.db.query('SELECT * FROM product_style WHERE id=$1 FOR UPDATE', [i.styleId])).rows[0];
   if (!s) throw notFound('Style');
   if (s.combo_of) throw invalidState(`${s.code} is a combo: it is packed from its parent's colour SKUs, so it has no BOM of its own`);
   const open = (await ctx.db.query(`SELECT version FROM bom WHERE style_id=$1 AND status IN ('draft','submitted')`, [s.id])).rows[0];
   if (open) throw invalidState(`Version ${open.version} is already being worked on. Finish or discard it first`);
-  const from = i.copyFromBomId ? (await ctx.db.query('SELECT * FROM bom WHERE id=$1 AND style_id=$2', [i.copyFromBomId, s.id])).rows[0]
+  const from = i.blank ? null : i.copyFromBomId ? (await ctx.db.query('SELECT * FROM bom WHERE id=$1 AND style_id=$2', [i.copyFromBomId, s.id])).rows[0]
     : (await ctx.db.query(`SELECT * FROM bom WHERE style_id=$1 ORDER BY (status='active') DESC, version DESC LIMIT 1`, [s.id])).rows[0];
   if (i.copyFromBomId && !from) throw notFound('BOM to copy');
   const version = ((await ctx.db.query('SELECT max(version) AS v FROM bom WHERE style_id=$1', [s.id])).rows[0].v ?? 0) + 1;
-  const b = (await ctx.db.query(`INSERT INTO bom(style_id, version, created_by, notes) VALUES ($1,$2,$3,$4) RETURNING *`, [s.id, version, ctx.actor.id, from ? `Copy of version ${from.version}` : null])).rows[0];
+  const b = (await ctx.db.query(`INSERT INTO bom(style_id, version, created_by, notes) VALUES ($1,$2,$3,$4) RETURNING *`, [s.id, version, ctx.actor.id, from ? `Edit of version ${from.version}` : 'New BOM'])).rows[0];
   if (from) await ctx.db.query(`INSERT INTO bom_line(bom_id,line_no,section,item_id,qty,unit,wastage_pct,sizes,colours,cups,qty_by_size,note,stage,job_work,job_process,job_input_item_id,job_loss_pct,job_partner_id) SELECT $1,line_no,section,item_id,qty,unit,wastage_pct,sizes,colours,cups,qty_by_size,note,stage,job_work,job_process,job_input_item_id,job_loss_pct,job_partner_id FROM bom_line WHERE bom_id=$2`, [b.id, from.id]);
   await audit(ctx, { action: 'bom.start', entityType: 'bom', entityId: b.id, after: { style: s.code, version, copiedFrom: from?.version ?? null } });
   return b;
@@ -566,3 +567,20 @@ async function saveArticleNow(ctx: Ctx, i: Parameters<typeof updateStyleNow>[1])
 }
 export const createArticle = govern('article.create', createArticleNow, async (_ctx: Ctx, i: Parameters<typeof createStyleNow>[1]): Promise<Meta> => ({ entityType: 'product_style', summary: `New article ${i.code?.toUpperCase()} · ${i.name} (${i.colours.length} colour${i.colours.length === 1 ? '' : 's'}, ${i.sizes.length} size${i.sizes.length === 1 ? '' : 's'})` }));
 export const saveArticle = govern('article.update', saveArticleNow, async (ctx: Ctx, i: Parameters<typeof updateStyleNow>[1]): Promise<Meta> => ({ entityType: 'product_style', entityId: i.styleId, summary: `Change article ${await label(ctx.db, 'product_style', i.styleId)}: ${fieldsOf(i)}` }));
+
+/** BOM approvals: every version waiting for approval, with what it holds by stage and its cost per piece; and the latest decisions. */
+export async function bomApprovals(db: Db, userId: string) {
+  await assertCan(db, userId, 'bom.view', ANY);
+  const waiting = (await db.query(`SELECT b.id, b.version, b.rev, b.notes, b.created_by, b.submitted_by, s.id AS style_id, s.code, s.name, cu.display_name AS creator, su.display_name AS submitter,
+      (SELECT a.at FROM audit_log a WHERE a.entity_type='bom' AND a.entity_id=b.id AND a.action='bom.submit' ORDER BY a.id DESC LIMIT 1) AS sent_at,
+      (SELECT x.version FROM bom x WHERE x.style_id=b.style_id AND x.status='active') AS active_version,
+      (SELECT json_agg(json_build_object('stage', l.stage, 'code', i.code, 'name', i.name, 'qty', l.qty::text, 'unit', l.unit, 'waste', l.wastage_pct::text, 'job', l.job_work, 'process', l.job_process, 'input', ji.code, 'loss', l.job_loss_pct::text)
+              ORDER BY array_position(ARRAY['CUTTING','STITCHING','PACKING'], l.stage), l.line_no) FROM bom_line l JOIN item i ON i.id=l.item_id LEFT JOIN item ji ON ji.id=l.job_input_item_id WHERE l.bom_id=b.id) AS lines
+    FROM bom b JOIN product_style s ON s.id=b.style_id LEFT JOIN app_user cu ON cu.id=b.created_by LEFT JOIN app_user su ON su.id=b.submitted_by
+    WHERE b.status='submitted' ORDER BY sent_at NULLS LAST`)).rows;
+  const decided = (await db.query(`SELECT a.at, a.action, a.reason, u.display_name AS who, s.code, s.name, b.version FROM audit_log a JOIN bom b ON b.id=a.entity_id JOIN product_style s ON s.id=b.style_id LEFT JOIN app_user u ON u.id=a.actor_id
+    WHERE a.entity_type='bom' AND a.action IN ('bom.approve','bom.return','bom.submit') ORDER BY a.id DESC LIMIT 15`)).rows;
+  const costs = new Map<string, number | null>();
+  for (const b of waiting) { const o = await bomOverview(db, userId, b.id); costs.set(b.id, o.length ? r2(o.reduce((a, k) => a + k.cost, 0) / o.length) : null); }
+  return { waiting: waiting.map((b) => ({ ...b, avg_cost: costs.get(b.id) ?? null })), decided, approve: await can(db, userId, 'bom.approve', ANY) };
+}

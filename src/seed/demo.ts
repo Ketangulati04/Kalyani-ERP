@@ -15,7 +15,7 @@ import { seedComboDemo } from './combo-demo.js';
 import { seedLevelsDemo } from './levels-demo.js';
 import { seedVendorDemo } from './vendor-demo.js';
 import { seedVendorProfiles } from './vendor-profile-demo.js';
-import { seedSamplingDemo } from './sampling-demo.js';
+import { seedSamplingDemo, seedBomWaiting } from './sampling-demo.js';
 import { seedWarehouseDemo, seedKnitRolls, seedMoreLevels } from './warehouse-demo.js';
 import { seedPlanningDemo } from './planning-demo.js';
 import { seedAiDemo } from './ai-demo.js';
@@ -113,7 +113,7 @@ export async function buildWorld(pool: Pool, password = 'Demo-Passw0rd!', opts: 
   await seedOwnerBase(world);
   if (opts.recent !== false) await seedHrRecent(world);
   if (opts.owner) await seedOwnerFloor(world);
-  if (opts.masters) { await seedMastersDemo(world); await seedPlanningDemo(world); await seedComboDemo(world); await seedLevelsDemo(world); await seedVendorDemo(world, password); await seedVendorProfiles(world); await seedSamplingDemo(world); await seedWarehouseDemo(world); await seedKnitRolls(world); await seedMoreLevels(world); await seedAiDemo(world); }
+  if (opts.masters) { await seedMastersDemo(world); await seedPlanningDemo(world); await seedComboDemo(world); await seedLevelsDemo(world); await seedVendorDemo(world, password); await seedVendorProfiles(world); await seedSamplingDemo(world); await seedBomWaiting(world); await seedWarehouseDemo(world); await seedKnitRolls(world); await seedMoreLevels(world); await seedAiDemo(world); }
   await setOwnerApproval(pool, true);
   return world;
 }
