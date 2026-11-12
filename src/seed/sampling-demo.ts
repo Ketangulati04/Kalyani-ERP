@@ -1,6 +1,7 @@
 import type { World } from './demo.js';
 import * as sm from '../domain/sampling.js';
 import * as bom from '../domain/bom.js';
+import * as cs from '../domain/costing.js';
 import { SWATCH } from './swatches.js';
 
 /** Browser demo only: three new product samples at different stages. */
@@ -26,4 +27,13 @@ export async function seedBomWaiting(w: World) {
     qtyBySize: l.item_code.startsWith('TRM') ? {} : l.qty_by_size, note: l.note ?? undefined, jobWork: l.job_work, jobProcess: l.job_process ?? undefined, jobInputItemId: l.job_input_item_id, jobLossPct: String(Number(l.job_loss_pct)), jobPartnerId: l.job_partner_id }));
   const s = await w.as('md', (c) => bom.saveBomLines(c, { bomId: b.id, expectedRev: b.rev, lines, notes: 'Picot elastic 0.85 m for every size (new leg finish)' }));
   await w.as('md', (c) => bom.submitBom(c, { bomId: b.id, expectedRev: s.rev }));
+}
+
+/** Browser demo only: a costing sheet for the rib brief. */
+export async function seedCostingDemo(w: World) {
+  const st = (await w.pool.query(`SELECT id FROM product_style WHERE code='BRF-01'`)).rows[0]; if (!st) return;
+  await w.as('own', (c) => cs.saveCosting(c, { styleId: st.id, expectedVersion: 0,
+    direct: [{ name: 'Cutting labour', kind: 'amount', value: 2.5 }, { name: 'Stitching labour', kind: 'amount', value: 9 }, { name: 'Finishing and packing labour', kind: 'amount', value: 1.5 }],
+    indirect: [{ name: 'Factory overheads', kind: 'pct', value: 12 }, { name: 'Admin and selling', kind: 'pct', value: 5 }],
+    distributor: { kind: 'pct', value: 15 }, retailer: { kind: 'pct', value: 30 }, notes: 'Labour at 2024-25 piece rates' }));
 }
