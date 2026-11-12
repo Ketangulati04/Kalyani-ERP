@@ -104,6 +104,24 @@ export async function addPlaces(ctx: Ctx, i: { parentId: string; count: number }
   return made;
 }
 
+/**
+ * Lay out a warehouse from counts: this many rows, racks in each row and shelves in each rack. Only what is missing is added
+ * (numbered on from the last one); nothing is removed, so shelves with material on them are never touched.
+ */
+export async function setupLayout(ctx: Ctx, i: { warehouseId: string; rows: number; racks: number; shelves: number }) {
+  await must(ctx.db, ctx.actor.id, 'location.configure');
+  const w = (await ctx.db.query(`SELECT id FROM location WHERE id=$1 AND level='WAREHOUSE'`, [i.warehouseId])).rows[0];
+  if (!w) throw notFound('Warehouse');
+  for (const [v, what] of [[i.rows, 'Rows'], [i.racks, 'Racks in each row'], [i.shelves, 'Shelves in each rack']] as const)
+    if (!(Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 50)) throw badRequest(`${what}: 1 to 50`);
+  const kids = async (id: string) => (await ctx.db.query(`SELECT id FROM location WHERE parent_id=$1 AND status='active' ORDER BY code`, [id])).rows.map((r) => r.id as string);
+  const fill = async (id: string, n: number) => { const have = await kids(id); if (have.length < n) await addPlaces(ctx, { parentId: id, count: n - have.length }); return (await kids(id)).length - have.length; };
+  const added = { rows: await fill(w.id, Number(i.rows)), racks: 0, shelves: 0 };
+  for (const r of await kids(w.id)) { added.racks += await fill(r, Number(i.racks)); for (const k of await kids(r)) added.shelves += await fill(k, Number(i.shelves)); }
+  await audit(ctx, { action: 'warehouse.layout', entityType: 'location', entityId: w.id, after: { rows: i.rows, racks: i.racks, shelves: i.shelves, added } });
+  return added;
+}
+
 /** Rename a row, rack or shelf, or switch it off (only when nothing is kept in it). */
 export async function updatePlace(ctx: Ctx, i: { id: string; expectedVersion: number; name?: string; active?: boolean }) {
   await must(ctx.db, ctx.actor.id, 'location.configure');

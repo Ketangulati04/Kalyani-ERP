@@ -33,6 +33,15 @@ describe('warehouses and stock management', () => {
     await w.as('md', (c) => wh.updateWarehouse(c, { id: fg.id, expectedVersion: fg.version, active: false }));
     expect((await w.pool.query(`SELECT count(*)::int n FROM location WHERE code LIKE 'WH01-%' AND status='active'`)).rows[0].n).toBe(0);
   });
+  it('lays out a warehouse from counts, adding only what is missing', async () => {
+    const x = await w.as('md', (c) => wh.createWarehouse(c, { place: 'Plant 2', department: 'Fabric', name: 'Fabric store 2' })) as { id: string };
+    await expect(w.as('md', (c) => wh.setupLayout(c, { warehouseId: x.id, rows: 0, racks: 2, shelves: 3 }))).rejects.toThrow('Rows');
+    expect(await w.as('md', (c) => wh.setupLayout(c, { warehouseId: x.id, rows: 2, racks: 2, shelves: 3 }))).toEqual({ rows: 2, racks: 4, shelves: 12 });
+    expect(await w.as('md', (c) => wh.setupLayout(c, { warehouseId: x.id, rows: 3, racks: 2, shelves: 4 }))).toEqual({ rows: 1, racks: 2, shelves: 4 + 8 }); // 4 racks get one more shelf, 2 new racks get 4
+    const lay = (await wh.layout(w.pool, w.actors.md.id, x.id))!;
+    expect(lay.places.filter((p) => p.level === 'SHELF').length).toBe(3 * 2 * 4);
+    expect(lay.places.some((p) => /-R3-K2-S4$/.test(p.code))).toBe(true);
+  });
   it('with owner approval on, a new warehouse waits for the owner; shelf work does not', async () => {
     await gov.setOwnerApproval(w.pool, true);
     const r = await w.as('md', (c) => wh.createWarehouse(c, { place: 'Plant 1', department: 'Trims & accessories', name: 'Trims store' }));

@@ -1,10 +1,11 @@
 // Stock management: MSL (minimum stock, reorder level and quantity for every material) and the warehouse layout
 // (rows, racks and shelves, and which article sits on which shelf in what quantity).
 import { html, qty, esc, dateOnly, type Raw } from './lib.js';
-import { uid, read, val, act, head, denied, R, opts, S } from './ctx.js';
+import { uid, read, val, act, head, denied, R, opts, S, toast } from './ctx.js';
 import * as wh from '../src/domain/warehouses.js';
 import * as lv from '../src/domain/stock-levels.js';
 import * as mm from '../src/domain/material-msl.js';
+import JsBarcode from 'jsbarcode';
 import { can } from '../src/core/permissions.js';
 
 const ANY = { anySite: true } as const;
@@ -117,28 +118,49 @@ export async function storageView(): Promise<Raw> {
   const kids = (id: string) => places.filter((p) => p.parent_id === id && p.status === 'active');
   const on = (shelf: string) => allot.filter((a) => a.location_id === shelf);
   const w = places.find((p) => p.level === 'WAREHOUSE')!;
-  const addBtn = (p: Row, what: string) => d.edit ? html`<span class="wh-tools"><input type="number" min="1" max="50" value="1" id="wh-n-${p.id}" aria-label="How many" /><button class="sm" data-act="sm-add" data-id="${p.id}">+ ${what}</button></span>` : '';
-  const placeTools = (p: Row) => d.edit ? html`<button class="sm ghost" data-act="sm-rename" data-id="${p.id}" data-v="${p.version}" data-name="${p.name}">Rename</button><button class="sm ghost" data-act="sm-off" data-id="${p.id}" data-v="${p.version}">Switch off</button>` : '';
+  const rowsOf = kids(w.id); const racksOf = rowsOf.flatMap((r) => kids(r.id)); const shelvesOf = racksOf.flatMap((k) => kids(k.id));
+  const most = (xs: Row[], f: (x: Row) => number) => (xs.length ? Math.max(...xs.map(f)) : 0);
   const shelf = (s: Row) => { const a = on(s.id); return html`<button class="wh-shelf ${a.length ? 'full' : ''} ${st.shelf === s.id ? 'sel' : ''}" data-act="sm-shelf" data-id="${s.id}" title="${s.code}${a.length ? ' · ' + a.map((x) => `${x.code} ${x.qty}`).join(', ') : ' · empty'}">
-    <b>${s.code.split('-').pop()}</b>${a.length ? html`<small>${a.length === 1 ? a[0].code : `${a.length} articles`}</small><small>${a.length === 1 ? qty(String(a[0].qty)) + ' ' + a[0].unit : ''}</small>` : html`<small class="muted">empty</small>`}</button>`; };
-  const rack = (k: Row) => html`<div class="wh-rack"><div class="wh-line"><b>${k.name}</b> <small class="mono">${k.code}</small>${addBtn(k, 'Shelf')}${placeTools(k)}</div><div class="wh-shelves">${kids(k.id).length ? kids(k.id).map(shelf) : html`<small class="muted">No shelves yet</small>`}</div></div>`;
-  const row = (r: Row) => html`<div class="wh-row"><div class="wh-line"><b>${r.name}</b> <small class="mono">${r.code}</small> <small>${kids(r.id).length} racks</small>${addBtn(r, 'Rack')}${placeTools(r)}</div><div class="wh-racks">${kids(r.id).map(rack)}</div></div>`;
+    <b>${s.name.replace('Shelf ', 'S')}</b>${a.length ? html`${a.slice(0, 2).map((x) => html`<small><span class="mono">${x.code}</span> ${qty(String(x.qty))} ${x.unit}</small>`)}${a.length > 2 ? html`<small>+${a.length - 2} more</small>` : ''}` : html`<small class="muted">empty</small>`}</button>`; };
+  const rack = (k: Row) => html`<div class="wh-rack"><div class="wh-line"><b>${k.name}</b> <small class="mono">${k.code}</small> <small>${kids(k.id).filter((x) => on(x.id).length).length}/${kids(k.id).length} in use</small></div><div class="wh-shelves">${kids(k.id).length ? kids(k.id).map(shelf) : html`<small class="muted">No shelves</small>`}</div></div>`;
+  const row = (r: Row) => html`<div class="wh-row"><div class="wh-line"><b>${r.name}</b> <small class="mono">${r.code}</small> <small>${kids(r.id).length} racks</small><button class="sm ghost" data-act="sm-print" data-id="${r.id}">Print this row's shelf barcodes</button></div><div class="wh-racks">${kids(r.id).map(rack)}</div></div>`;
   const sel = places.find((p) => p.id === st.shelf && p.level === 'SHELF');
-  const panel = sel ? html`<section class="card wh-panel"><div class="row between"><h2>Shelf <span class="mono">${sel.code}</span></h2><button class="sm" data-act="sm-shelf" data-id="">Close</button></div>
-    ${on(sel.id).length ? html`<table class="mini"><thead><tr><th>Article</th><th class="r">Quantity</th><th>Note</th><th></th></tr></thead><tbody>${on(sel.id).map((a) => html`<tr><td><b class="mono">${a.code}</b><br><small>${a.name}</small></td>
-      <td class="r">${d.allot ? html`<input class="nm" id="sm-q-${a.item_id}" value="${a.qty}" inputmode="decimal" aria-label="Quantity of ${esc(a.code)}" /> ${a.unit}` : html`${qty(String(a.qty))} ${a.unit}`}</td><td><small>${a.note ?? ''}</small><br><small class="muted">${a.who}</small></td>
-      <td>${d.allot ? html`<button class="sm" data-act="sm-set" data-id="${a.item_id}">Save</button> <button class="sm ghost" data-act="sm-remove" data-id="${a.item_id}">Take off</button>` : ''}</td></tr>`)}</tbody></table>` : html`<p class="empty">Nothing on this shelf yet.</p>`}
-    ${d.allot ? html`<form class="form" data-form="sm-allot"><h3>Put an article on this shelf</h3><div class="grid2"><label>Article<input id="sm-item" list="sm-items" required placeholder="Type a code or name" /><datalist id="sm-items">${(d.items as Row[]).map((i) => html`<option value="${i.code} · ${i.name}"></option>`)}</datalist></label>
-      <label>Quantity<input id="sm-qty" inputmode="decimal" required /></label><label>Note <small>(optional)</small><input id="sm-note" placeholder="Lot, carton or roll numbers" /></label></div><div class="row"><button class="primary" type="submit">Allot</button></div></form>` : ''}</section>` : '';
-  const found = d.found ? html`<div class="scroll"><table class="mini"><thead><tr><th>Article</th><th>Warehouse</th><th>Shelf</th><th class="r">Quantity</th></tr></thead><tbody>${(d.found as Row[]).map((f) => html`<tr class="pick" data-act="sm-goto" data-id="${f.warehouse_id}" data-shelf="${f.shelf}"><td><b class="mono">${f.code}</b> <small>${f.name}</small></td><td>${f.warehouse}</td><td class="mono">${f.shelf}</td><td class="r">${qty(String(f.qty))} ${f.unit}</td></tr>`)}</tbody></table></div>${(d.found as Row[]).length ? '' : html`<p class="empty">Not on any shelf.</p>`}` : '';
-  const total = places.filter((p) => p.level === 'SHELF' && p.status === 'active');
-  return html`${head('Warehouse management', 'Rows, racks and shelves of each warehouse, and which article sits on which shelf in what quantity. Click a shelf to see or change what is on it.')}
+  const panel = sel ? html`<section class="card wh-panel"><div class="row between"><h2>Shelf <span class="mono">${sel.code}</span></h2><div class="row"><button class="sm" data-act="sm-print" data-id="${sel.id}">Print barcode</button><button class="sm" data-act="sm-shelf" data-id="">Close</button></div></div>
+    ${on(sel.id).length ? html`<table class="mini"><thead><tr><th>Material or article</th><th class="r">Quantity</th><th>Note</th><th>Put by</th></tr></thead><tbody>${on(sel.id).map((a) => html`<tr><td><b class="mono">${a.code}</b><br><small>${a.name}</small></td>
+      <td class="r">${qty(String(a.qty))} ${a.unit}</td><td><small>${a.note ?? ''}</small></td><td><small>${a.who}${a.updated_at ? ' · ' + dateOnly(String(a.updated_at).slice(0, 10)) : ''}</small></td></tr>`)}</tbody></table>` : html`<p class="empty">Nothing on this shelf yet.</p>`}
+    <p class="sub">The store team puts material on shelves from their app when goods are received: they scan the shelf barcode and the material.</p></section>` : '';
+  const found = d.found ? html`<div class="scroll"><table class="mini"><thead><tr><th>Material or article</th><th>Warehouse</th><th>Shelf</th><th class="r">Quantity</th></tr></thead><tbody>${(d.found as Row[]).map((f) => html`<tr class="pick" data-act="sm-goto" data-id="${f.warehouse_id}" data-shelf="${f.shelf}"><td><b class="mono">${f.code}</b> <small>${f.name}</small></td><td>${f.warehouse}</td><td class="mono">${f.shelf}</td><td class="r">${qty(String(f.qty))} ${f.unit}</td></tr>`)}</tbody></table></div>${(d.found as Row[]).length ? '' : html`<p class="empty">Not on any shelf.</p>`}` : '';
+  const setup = d.edit ? html`<section class="card"><h2>Rows, racks and shelves</h2><form class="row" data-form="sm-setup">
+      <label>Rows <input id="sm-rows" type="number" min="1" max="50" value="${rowsOf.length || 1}" required /></label>
+      <label>Racks in each row <input id="sm-racks" type="number" min="1" max="50" value="${most(rowsOf, (r) => kids(r.id).length) || 1}" required /></label>
+      <label>Shelves in each rack <input id="sm-shelves" type="number" min="1" max="50" value="${most(racksOf, (k) => kids(k.id).length) || 1}" required /></label>
+      <button class="primary" type="submit">Set up</button></form>
+    <p class="sub">Shelf codes are made from the warehouse, row, rack and shelf, e.g. <span class="mono">${(shelvesOf[0]?.code as string | undefined) ?? 'WH01-R1-K1-S1'}</span>. Setting up only adds what is missing; nothing is removed.</p></section>` : '';
+  return html`${head('Warehouse management', 'Pick a warehouse, set how many rows, racks and shelves it has, print a barcode for each shelf, and see what is kept where. The store team puts material on the shelves from their app.', shelvesOf.length ? html`<button class="primary" data-act="sm-print" data-id="${w.id}">Print all shelf barcodes (${shelvesOf.length})</button>` : undefined)}
     <section class="card"><div class="row"><label>Warehouse <select id="sm-wh">${opts(d.active.map((r: Row) => ({ id: r.id, label: `${r.name} · ${r.department ?? ''}` })), st.wh)}</select></label>
-      <input id="sm-find" type="search" placeholder="Where is an article? code or name" value="${st.find}" style="flex:1;min-width:200px" aria-label="Find an article" /></div>${found}</section>
-    <section class="card crm-sum"><div class="crm-k"><span>Rows</span><b>${places.filter((p) => p.level === 'ROW' && p.status === 'active').length}</b></div><div class="crm-k"><span>Racks</span><b>${places.filter((p) => p.level === 'RACK' && p.status === 'active').length}</b></div>
-      <div class="crm-k"><span>Shelves</span><b>${total.length}</b></div><div class="crm-k"><span>Shelves in use</span><b>${total.filter((s) => on(s.id).length).length}</b></div><div class="crm-k"><span>Articles</span><b>${new Set(allot.map((a) => a.item_id)).size}</b></div></section>
-    ${panel}
-    <section class="card"><div class="wh-line"><h2>${w.name}</h2>${addBtn(w, 'Row')}</div><div class="wh-rows">${kids(w.id).length ? kids(w.id).map(row) : html`<p class="empty">No rows yet. Add rows, then racks in each row, then shelves in each rack.</p>`}</div></section>`;
+      <input id="sm-find" type="search" placeholder="Where is a material? code or name" value="${st.find}" style="flex:1;min-width:200px" aria-label="Find a material" /></div>${found}</section>
+    <section class="card crm-sum"><div class="crm-k"><span>Rows</span><b>${rowsOf.length}</b></div><div class="crm-k"><span>Racks</span><b>${racksOf.length}</b></div>
+      <div class="crm-k"><span>Shelves</span><b>${shelvesOf.length}</b></div><div class="crm-k"><span>Shelves in use</span><b>${shelvesOf.filter((x) => on(x.id).length).length}</b></div><div class="crm-k"><span>Materials</span><b>${new Set(allot.map((a) => a.item_id)).size}</b></div></section>
+    ${setup}${panel}
+    <section class="card"><h2>${w.name}</h2><div class="wh-rows">${rowsOf.length ? rowsOf.map(row) : html`<p class="empty">No rows yet. Set up the rows, racks and shelves above.</p>`}</div></section>`;
+}
+
+/** Print a barcode label for every shelf under a place (the warehouse, a row, a rack or one shelf). */
+function printShelves(places: Row[], rootId: string, whName: string) {
+  const under = (id: string): Row[] => { const p = places.find((x) => x.id === id); if (!p) return []; return p.level === 'SHELF' ? [p] : places.filter((x) => x.parent_id === id && x.status === 'active').flatMap((x) => under(x.id)); };
+  const shelves = under(rootId);
+  const byId = new Map(places.map((p) => [p.id as string, p]));
+  const label = (s: Row) => { const k = byId.get(s.parent_id), r = k ? byId.get(k.parent_id) : null;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    try { JsBarcode(svg, s.code, { format: 'CODE128', displayValue: false, height: 50, width: 2, margin: 0 }); } catch { return ''; }
+    return `<div class="l"><div class="w">${esc(whName)}</div>${svg.outerHTML}<div class="c">${esc(s.code)}</div><div class="p">${esc(r?.name ?? '')} · ${esc(k?.name ?? '')} · ${esc(s.name)}</div></div>`; };
+  const f = document.createElement('iframe'); f.style.position = 'fixed'; f.style.width = '0'; f.style.height = '0'; f.style.border = '0'; document.body.appendChild(f);
+  const doc = f.contentDocument!;
+  doc.open(); doc.write(`<!doctype html><html><head><title>Shelf barcodes</title><style>@page{size:A4;margin:8mm}body{font-family:Arial,sans-serif;margin:0;display:grid;grid-template-columns:repeat(3,1fr);gap:4mm}
+    .l{border:1px dashed #999;padding:3mm;text-align:center;break-inside:avoid;height:32mm;box-sizing:border-box}.l svg{width:100%;height:14mm}.w{font-size:8pt;color:#555}.c{font:700 12pt monospace;margin-top:1mm}.p{font-size:8pt}</style></head><body>${shelves.map(label).join('')}</body></html>`);
+  doc.close();
+  setTimeout(() => { f.contentWindow?.focus(); f.contentWindow?.print(); setTimeout(() => f.remove(), 1000); }, 200);
+  return shelves.length;
 }
 
 export async function onClick(t: HTMLElement): Promise<boolean> {
@@ -188,6 +210,8 @@ export async function onClick(t: HTMLElement): Promise<boolean> {
     case 'sm-rename': { const name = prompt('New name', b.dataset.name ?? ''); if (name) await act('Renamed', (c) => wh.updatePlace(c, { id, expectedVersion: v, name })); return true; }
     case 'sm-off': if (confirm('Switch this off? Everything inside it is switched off too.')) await act('Switched off', (c) => wh.updatePlace(c, { id, expectedVersion: v, active: false })); return true;
     case 'sm-shelf': st.shelf = st.shelf === id ? '' : id; await R.render(); return true;
+    case 'sm-print': { const lay = await read((db) => wh.layout(db, uid(), st.wh)); if (!lay) return true; const w = (lay.places as Row[]).find((p) => p.level === 'WAREHOUSE');
+      const n = printShelves(lay.places as Row[], id, w?.name ?? ''); if (!n) toast('No shelves to print here', 'bad'); return true; }
     case 'sm-set': { const q = (document.getElementById(`sm-q-${id}`) as HTMLInputElement).value; await act('Saved', (c) => wh.allot(c, { shelfId: st.shelf, itemId: id, qty: q })); return true; }
     case 'sm-remove': await act('Taken off the shelf', (c) => wh.allot(c, { shelfId: st.shelf, itemId: id, qty: 0 })); return true;
     case 'sm-goto': { st.wh = id; const code = b.dataset.shelf; const s = await read(async (db) => (await db.query('SELECT id FROM location WHERE code=$1', [code])).rows[0]?.id); st.shelf = s ?? ''; await R.render(); return true; }
@@ -206,6 +230,12 @@ export async function onInput(t: HTMLElement): Promise<boolean> {
   return false;
 }
 export async function onSubmit(form: string): Promise<boolean> {
+  if (form === 'sm-setup') {
+    const n = (k: string) => Number(val(k));
+    const r = await act('Rows, racks and shelves set up', (c) => wh.setupLayout(c, { warehouseId: st.wh, rows: n('sm-rows'), racks: n('sm-racks'), shelves: n('sm-shelves') }));
+    if (r) toast(`Added ${r.rows} rows, ${r.racks} racks and ${r.shelves} shelves`);
+    return true;
+  }
   if (form !== 'sm-allot') return false;
   const typed = val('sm-item'); const code = typed.split(' · ')[0].trim();
   const item = await read(async (db) => (await db.query('SELECT id FROM item WHERE code=$1 OR lower(name)=lower($2) LIMIT 1', [code, typed])).rows[0]?.id as string | undefined);
