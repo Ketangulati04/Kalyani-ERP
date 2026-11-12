@@ -16,10 +16,22 @@ export async function seedJobRates(w: World) {
     const x = await w.as('buy', (c) => masters.proposeRate(c, { kind: 'job', process: proc, partnerId: mehta, styleId, rate: r, effectiveFrom: from, quoteRef: 'MSW/2026/14' }));
     if (approve) await w.as('com', (c) => masters.approveRate(c, { rateId: x.id }));
   };
+  // last season's rates first, so the current ones replace them and Details can show the last rate
+  await rate('Stitching', 'KL-101', '13.75', '2025-10-01'); await rate('Stitching', 'BRF-01', '4.00', '2025-10-01');
   for (const [code, stitch, cut] of [['KL-101', '14.50', '2.20'], ['KP-201', '18.00', '2.60'], ['BRF-01', '4.25', '0.80'], ['KL-102', '4.00', '0.75'], ['MS-301', '7.50', '1.40']] as const) {
     await rate('Stitching', code, stitch, '2026-04-01'); await rate('Cutting', code, cut, '2026-04-01');
   }
   await rate('Stitching', 'KL-101', '15.75', '2026-12-01', false);   // a new stitching rate waiting for approval
+  // a second stitching job worker for some articles
+  const ganesh = (await q(`INSERT INTO partner(code, name, is_vendor, is_subcontractor, status, supplies, created_by) VALUES ('V-020','Shree Ganesh Stitching Unit',false,true,'active','{stitch}',$1)
+    ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name RETURNING id`, [w.actors.md.id]))[0].id as string;
+  for (const [code, r1, r2] of [['KL-101', '14.00', '14.80'], ['BRF-01', '3.90', '4.10'], ['KP-201', '17.50', '17.50']] as const) {
+    const styleId = await style(code); if (!styleId) continue;
+    for (const [r, from] of [[r1, '2025-10-01'], [r2, '2026-05-01']] as const) {
+      const x = await w.as('buy', (c) => masters.proposeRate(c, { kind: 'job', process: 'Stitching', partnerId: ganesh, styleId, rate: r, effectiveFrom: from, quoteRef: 'SGS/26' }));
+      await w.as('com', (c) => masters.approveRate(c, { rateId: x.id }));
+    }
+  }
   // a new vendor sent for approval: finance verifies the bank, then commercial approves
   const nv = await w.as('buy', (c) => md.createParty(c, { name: 'Vardhman Threads', role: 'vendor', supplies: ['raw'], gstin: '03AABCV1234F1Z5', pan: 'AABCV1234F', city: 'Ludhiana', state: 'Punjab', phone: '9814012345', paymentDays: 45,
     bankAccount: '50100223344556', contact: { name: 'Harpreet Singh', phone: '9814012346', role: 'Sales' } } as never)) as { id: string; version: number };

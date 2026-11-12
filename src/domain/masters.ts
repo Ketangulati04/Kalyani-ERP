@@ -124,12 +124,11 @@ export async function getPartner(db: Db, userId: string, partnerId: string) {
  */
 export async function proposeRate(ctx: Ctx, i: { partnerId: string; itemId?: string | null; styleId?: string | null; rate: string; effectiveFrom: string; effectiveTo?: string | null; minQty?: string; kind?: 'purchase' | 'job'; process?: string; quoteRef?: string; note?: string }) {
   await assertCan(ctx.db, ctx.actor.id, 'rate.propose', ANY);
-  if (!!i.itemId === !!i.styleId) throw badRequest('Choose a material, or for stitching and cutting an article');
+  if (!!i.itemId === !!i.styleId) throw badRequest('Choose a material or an article');
   const it = i.itemId ? (await ctx.db.query('SELECT stock_unit, kind, code FROM item WHERE id=$1', [i.itemId])).rows[0]
     : (await ctx.db.query(`SELECT 'PC' AS stock_unit, 'FG' AS kind, code FROM product_style WHERE id=$1`, [i.styleId])).rows[0];
   if (!it) throw notFound(i.itemId ? 'Item' : 'Article');
   const kind = i.kind ?? 'purchase';
-  if (i.styleId && kind !== 'job') throw badRequest('An article has job-work rates (stitching, cutting), not purchase rates');
   if (!['purchase', 'job'].includes(kind)) throw badRequest('Rate kind: purchase or job work');
   const p = (await ctx.db.query('SELECT code, is_vendor, is_subcontractor, status FROM partner WHERE id=$1', [i.partnerId])).rows[0];
   if (!p) throw notFound('Vendor');

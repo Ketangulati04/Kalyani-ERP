@@ -74,7 +74,7 @@ const GROUPS: { title: string; key: 'vendor' | 'approve' | 'stock' | 'sampling' 
     { id: 'warehouses', label: 'Warehouses', hint: 'Rows, racks and shelves' },
     { id: 'costing', label: 'Costing', hint: 'BOM cost, expenses and margins' },
     { id: 'vendors', label: 'Vendors', hint: 'Who you buy from' },
-    { id: 'rates', label: 'Vendor rates', hint: 'Purchase and job-work prices' },
+    { id: 'rates', label: 'Purchase rates', hint: 'Material and finished goods prices' },
     { id: 'jobrates', label: 'Sub-contracting rates', hint: 'Stitching, dyeing, cutting' },
     { id: 'finished', label: 'Finished goods', hint: 'Articles: colours, sizes, prices, barcodes' },
     { id: 'brands', label: 'Brands', hint: 'Kalyani, Maashie and others' },

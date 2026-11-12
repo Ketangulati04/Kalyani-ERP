@@ -24,7 +24,6 @@ afterAll(async () => { await w.pool.end(); });
 
 describe('sub-contracting rates per article', () => {
   it('stitching and cutting are priced per piece of an article; a newer approved rate ends the old one', async () => {
-    await rejects(w.as('buy', (c) => masters.proposeRate(c, { kind: 'purchase', partnerId: job, styleId: brf, rate: '4', effectiveFrom: '2026-04-01' })), 'not purchase rates');
     await rejects(w.as('buy', (c) => masters.proposeRate(c, { kind: 'job', process: 'Stitching', partnerId: job, rate: '4', effectiveFrom: '2026-04-01' })), 'Choose a material');
     const a = await w.as('buy', (c) => masters.proposeRate(c, { kind: 'job', process: 'Stitching', partnerId: job, styleId: brf, rate: '4.25', effectiveFrom: '2026-04-01' }));
     expect(a).toMatchObject({ unit: 'PC', item_id: null, style_id: brf });
