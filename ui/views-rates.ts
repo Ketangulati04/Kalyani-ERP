@@ -1,5 +1,5 @@
 // Vendor rates: purchase and job-work prices, material-wise or colour-wise, by date, with the vendor's quotation attached.
-import { html, raw, money, qty, esc, type Raw } from './lib.js';
+import { html, raw, money, esc, type Raw } from './lib.js';
 import { uid, read, val, act, head, denied, R, opts, toast, todayIso } from './ctx.js';
 import * as masters from '../src/domain/masters.js';
 import * as rates from '../src/domain/rates.js';
@@ -41,11 +41,11 @@ export async function ratesView(): Promise<Raw> {
     <select id="rt-vendor" aria-label="Vendor">${opts(d.vendors.map((v) => ({ id: v.id, label: v.name })), st.vendor, 'All vendors')}</select>
     <select id="rt-status" aria-label="Which rates">${opts([{ id: 'current', label: 'In force, waiting or coming' }, { id: 'proposed', label: 'Waiting for approval' }, { id: '', label: 'All, with history' }], st.status)}</select>
     <label class="inline">In force on <input id="rt-on" type="date" value="${on}" /></label></div>`;
-  const table = list.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Vendor</th><th>Kind</th><th>Material</th><th>Process</th><th class="r">Rate</th><th class="r">From qty</th><th>From</th><th>To</th><th>State</th><th>Quotation</th><th></th></tr></thead><tbody>${list.map((r) => {
+  const table = list.length ? html`<div class="scroll"><table class="mini"><thead><tr><th>Vendor</th><th>Kind</th><th>Material</th><th class="r">Rate</th><th>From</th><th>To</th><th>State</th><th>Quotation</th><th></th></tr></thead><tbody>${list.map((r) => {
     const [tone, label] = stateOf(r, on);
-    return html`<tr><td>${r.vendor}<br><small class="mono">${r.vendor_code}</small></td><td><span class="chip ${r.kind === 'job' ? 'warn' : 'neutral'}">${r.kind === 'job' ? 'Job work' : 'Purchase'}</span></td>
+    return html`<tr><td>${r.vendor}<br><small class="mono">${r.vendor_code}</small></td><td><span class="chip ${r.kind === 'job' ? 'warn' : 'neutral'}">${r.kind === 'job' ? 'Job work' : 'Purchase'}</span>${r.kind === 'job' && r.process ? html`<br><small>${r.process}</small>` : ''}</td>
       <td><b class="mono">${r.item_code}</b><br><small>${r.item_name}</small>${r.n_colours ? html`<br><small class="muted">all ${r.n_colours} colours</small>` : r.colour_code ? html`<br><small class="muted">this colour only (of ${r.base_code})</small>` : ''}</td>
-      <td>${r.process ?? '–'}</td><td class="r"><b>${money(r.rate)}</b> / ${r.unit}</td><td class="r">${Number(r.min_qty) ? qty(r.min_qty) : '–'}</td><td>${r.effective_from}</td><td>${r.effective_to ?? 'open'}</td>
+      <td class="r"><b>${money(r.rate)}</b> / ${r.unit}</td><td>${r.effective_from}</td><td>${r.effective_to ?? 'open'}</td>
       <td><span class="chip ${tone}">${label}</span>${r.quote_ref ? html`<br><small>Ref ${r.quote_ref}</small>` : ''}</td>
       <td>${(r.docs as Row[]).map((x) => html`<button class="sm ghost" data-act="rt-view" data-id="${x.id}" title="${esc(x.file)}">${x.mime === 'application/pdf' ? 'PDF' : 'Image'}</button> `)}${d.propose ? html`<label class="sm" style="cursor:pointer"><input type="file" data-rtquote="${r.id}" accept="image/*,application/pdf" hidden /><span class="link">+ attach</span></label>` : ''}</td>
       <td>${r.status === 'proposed' && d.approve && r.proposed_by !== uid() ? html`<button class="sm primary" data-act="rt-approve" data-id="${r.id}">Approve</button>` : r.status === 'proposed' && r.proposed_by === uid() ? html`<small class="muted">someone else approves</small>` : ''}</td></tr>`;
@@ -57,7 +57,7 @@ export async function ratesView(): Promise<Raw> {
       <label>${st.newKind === 'job' ? 'Sub-contracting vendor' : 'Purchase vendor'}<select id="rt-nvendor">${opts(vendorsFor.map((v) => ({ id: v.id, label: `${v.code} · ${v.name}` })))}</select></label>
       <label>Material <small>(a base material = all its colours)</small><select id="rt-nitem">${opts(d.items.map((i) => ({ id: i.id, label: `${i.colour_code ? '  ↳ ' : ''}${i.code} · ${i.name}${i.n_colours ? ` (all ${i.n_colours} colours)` : ''} · per ${i.stock_unit}` })))}</select></label>
       ${st.newKind === 'job' ? html`<label>Process<input id="rt-nproc" list="rt-procs" placeholder="Dyeing" required /><datalist id="rt-procs">${PROCESSES.map((p) => html`<option value="${p}"></option>`)}</datalist></label>` : ''}
-      <label>Rate (₹, per the material's unit)<input id="rt-nrate" inputmode="decimal" required /></label><label>From quantity <small>(optional: this rate from that much)</small><input id="rt-nmin" inputmode="decimal" /></label>
+      <label>Rate (₹, per the material's unit)<input id="rt-nrate" inputmode="decimal" required /></label>
       <label>From date<input id="rt-nfrom" type="date" value="${todayIso()}" required /></label><label>To date <small>(optional)</small><input id="rt-nto" type="date" /></label>
       <label>Quotation number or date <small>(optional)</small><input id="rt-nref" placeholder="Q-2026-114, 02 Nov" /></label><label>Note <small>(optional)</small><input id="rt-nnote" /></label>
       <label>Quotation image or PDF <small>(optional, up to 3 MB)</small><input id="rt-nfile" type="file" accept="image/*,application/pdf" /></label></div>
@@ -100,7 +100,7 @@ export async function onSubmit(form: string): Promise<boolean> {
   const data = file ? await readFile(file) : null;
   const r = await act('Rate proposed. Someone else approves it', async (c) => {
     const rt = await masters.proposeRate(c, { kind: st.newKind, partnerId: val('rt-nvendor'), itemId: val('rt-nitem'), process: st.newKind === 'job' ? val('rt-nproc') : undefined, rate: val('rt-nrate'),
-      minQty: val('rt-nmin') || undefined, effectiveFrom: val('rt-nfrom'), effectiveTo: val('rt-nto') || null, quoteRef: val('rt-nref') || undefined, note: val('rt-nnote') || undefined });
+      effectiveFrom: val('rt-nfrom'), effectiveTo: val('rt-nto') || null, quoteRef: val('rt-nref') || undefined, note: val('rt-nnote') || undefined });
     if (file && data) await rates.attachQuote(c, { rateId: rt.id, fileName: file.name, mime: file.type, dataBase64: data });
     return rt;
   });
