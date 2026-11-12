@@ -142,6 +142,7 @@ describe('packs (final box)', () => {
     expect(p.pieces).toBe(3);
     const list = await bom.listPacks(w.pool, w.actors.md.id);
     expect(list.find((x: { code: string }) => x.code === 'BRF-3PK').lines).toHaveLength(3);
+    expect(list.find((x: { code: string }) => x.code === 'BRF-3PK').ean).toMatch(/^\d{13}$/);   // a pack gets its barcode when it is made
     await rejects(w.as('md', (c) => bom.createPack(c, { code: 'BRF-3PK', name: 'again', skus: [{ skuId: a, qty: 1 }] })), 'already used');
   });
 });

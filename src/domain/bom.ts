@@ -8,7 +8,7 @@ import type { Db } from '../db/pool.js';
 import { assertCan, assertIndependent, visibleSites } from '../core/permissions.js';
 import { audit } from '../core/audit.js';
 import { badRequest, forbidden, invalidState, notFound, staleVersion } from '../core/errors.js';
-import { ARTICLE_STATUS, COMMODITIES, PACKINGS, packPcs, fillEans, getColours } from './catalog.js';
+import { ARTICLE_STATUS, COMMODITIES, PACKINGS, packPcs, fillEans, getColours, nextEan } from './catalog.js';
 import { isBase } from './stock-levels.js';
 
 const ANY = { anySite: true } as const;
@@ -208,7 +208,8 @@ export async function createSkus(ctx: Ctx, i: { styleId: string; combos?: { size
 export async function listStyles(db: Db, userId: string) {
   await assertCan(db, userId, 'bom.view', ANY);
   return (await db.query(
-    `SELECT s.id, s.code, s.name, s.category, s.status, s.version, s.sizes, s.colours, s.cups, s.packing, s.pcs_per_pack, s.rate::text, s.mrp::text, s.hsn_code, s.commodity, s.launched_on::text,
+    `SELECT s.id, s.code, s.name, s.category, s.status, s.version, s.sizes, s.colours, s.cups, s.packing, s.pcs_per_pack, s.rate::text, s.mrp::text, s.hsn_code, s.commodity, s.launched_on::text, s.gst_rate::text, (SELECT display_name FROM app_user u WHERE u.id=s.created_by) AS added_by,
+            (SELECT count(*) FROM bom b WHERE b.style_id=s.id)::int AS n_boms, (SELECT count(DISTINCT l.pack_id) FROM sku_pack_line l JOIN sku k ON k.id=l.sku_id WHERE k.style_id=s.id)::int AS n_packs,
             s.brand_id, s.category_id, b.name AS brand, c.name AS category_name, s.combo_of, (SELECT p.code FROM product_style p WHERE p.id=s.combo_of) AS combo_of_code,
             (SELECT json_agg(json_build_object('colour', cl.colour_code, 'qty', cl.qty) ORDER BY cl.colour_code) FROM combo_line cl WHERE cl.style_id=s.id) AS combo_lines,
             (SELECT count(*) FROM product_style x WHERE x.combo_of=s.id)::int AS n_combos, cardinality(s.sizes) AS n_sizes, jsonb_array_length(s.colours) AS n_colours, cardinality(s.cups) AS n_cups,
@@ -522,17 +523,18 @@ export async function createPack(ctx: Ctx, i: PackInput) {
     `INSERT INTO item(code,name,kind,stock_unit,tracking,status,attributes,created_by,approved_by,material_type_id,hsn_code,gst_rate)
      VALUES ($1,$2,'FG','PC','LOT','active',$3,$4,$4,$5,$6,$7) RETURNING id`,
     [code, i.name.trim(), JSON.stringify({ pack: true, pieces }), ctx.actor.id, type?.id ?? null, first.hsn_code, first.gst_rate])).rows[0];
-  const p = (await ctx.db.query(`INSERT INTO sku_pack(code,name,item_id,notes,created_by) VALUES ($1,$2,$3,$4,$5) RETURNING *`, [code, i.name.trim(), item.id, i.notes?.trim() || null, ctx.actor.id])).rows[0];
+  // the pack gets its own barcode straight away
+  const p = (await ctx.db.query(`INSERT INTO sku_pack(code,name,item_id,notes,created_by,ean) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`, [code, i.name.trim(), item.id, i.notes?.trim() || null, ctx.actor.id, await nextEan(ctx.db)])).rows[0];
   for (const l of i.skus) await ctx.db.query(`INSERT INTO sku_pack_line(pack_id,kind,sku_id,qty) VALUES ($1,'SKU',$2,$3)`, [p.id, l.skuId, l.qty]);
   for (const m of mats) await ctx.db.query(`INSERT INTO sku_pack_line(pack_id,kind,item_id,qty) VALUES ($1,'MATERIAL',$2,$3)`, [p.id, m.itemId, m.qty]);
-  await audit(ctx, { action: 'pack.create', entityType: 'sku_pack', entityId: p.id, after: { code, pieces, skus: i.skus.length, materials: mats.length } });
+  await audit(ctx, { action: 'pack.create', entityType: 'sku_pack', entityId: p.id, after: { code, pieces, skus: i.skus.length, materials: mats.length, ean: p.ean } });
   return { ...p, pieces };
 }
 
 export async function listPacks(db: Db, userId: string) {
   await assertCan(db, userId, 'bom.view', ANY);
   return (await db.query(
-    `SELECT p.id, p.code, p.name, p.notes, p.status,
+    `SELECT p.id, p.code, p.name, p.notes, p.status, p.ean,
             COALESCE((SELECT sum(qty) FROM sku_pack_line WHERE pack_id=p.id AND kind='SKU'),0)::int AS pieces,
             (SELECT count(*) FROM sku_pack_line WHERE pack_id=p.id AND kind='SKU')::int AS sku_lines,
             COALESCE((SELECT json_agg(json_build_object('kind',l.kind,'code',COALESCE(s.code,i.code),'name',COALESCE(si.name,i.name),'qty',l.qty) ORDER BY l.kind DESC, COALESCE(s.code,i.code))
