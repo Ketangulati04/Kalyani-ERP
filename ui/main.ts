@@ -27,6 +27,7 @@ import * as RT from './views-rates.js';
 import * as AP from './views-approvals.js';
 import * as WH from './views-warehouses.js';
 import * as SM from './views-stock.js';
+import * as SP from './views-sampling.js';
 import * as VPD from '../src/domain/vendor-portal.js';
 import * as VP from './views-vendor.js';
 import * as BM from './views-bom.js';
@@ -40,7 +41,7 @@ import * as P0 from '../src/domain/reports.js';
 declare const __BUILD_ID__: string;
 
 type Item = { id: View; label: string; hint: string };
-const GROUPS: { title: string; key: 'vendor' | 'stock' | 'control' | 'reports' | 'masters' | 'products' | 'planning' | 'work' | 'ops' | 'people' | 'admin'; items: Item[] }[] = [
+const GROUPS: { title: string; key: 'vendor' | 'stock' | 'sampling' | 'control' | 'reports' | 'masters' | 'products' | 'planning' | 'work' | 'ops' | 'people' | 'admin'; items: Item[] }[] = [
   { title: 'Vendor app', key: 'vendor', items: [
     { id: 'vorders', label: 'Orders', hint: 'Accept, delivery dates, updates' },
     { id: 'vmaterials', label: 'Materials and prices', hint: 'Current prices, ask for a change' },
@@ -54,6 +55,9 @@ const GROUPS: { title: string; key: 'vendor' | 'stock' | 'control' | 'reports' |
     { id: 'msltype', label: 'Material type MSL', hint: 'Minimum stock of a whole material type' },
     { id: 'msl', label: 'Colour-wise material MSL', hint: 'Minimum stock of each material and colour' },
     { id: 'storage', label: 'Warehouse management', hint: 'Rows, racks, shelves and what is on them' } ] },
+  { title: 'Sampling', key: 'sampling', items: [
+    { id: 'fabricsamples', label: 'Fabric and trim samples', hint: 'New materials from vendors' },
+    { id: 'productsamples', label: 'New product samples', hint: 'Garments being developed' } ] },
   { title: 'Reports', key: 'reports', items: [
     { id: 'reports', label: 'Reports', hint: 'Figures and exports' } ] },
   { title: 'Masters', key: 'masters', items: [
@@ -94,7 +98,7 @@ const GROUPS: { title: string; key: 'vendor' | 'stock' | 'control' | 'reports' |
 ];
 const ALL_VIEWS: View[] = ['overview', 'account', ...GROUPS.flatMap((g) => g.items.map((i) => i.id))];
 
-let vis = { vendor: false, vinbox: false, ops: true, users: false, audit: false, owner: false, esc: false, rep: false, masters: false, ai: false, mat: false, ven: false, prod: false, plan: false, work: false };
+let vis = { vendor: false, vinbox: false, sample: false, ops: true, users: false, audit: false, owner: false, esc: false, rep: false, masters: false, ai: false, mat: false, ven: false, prod: false, plan: false, work: false };
 const rollBar = (r: { held: string; accepted: string; rejected: string; reserved: string; available: string }) => {
   const held = Number(r.held), rej = Number(r.rejected), res = Number(r.reserved), av = Math.max(Number(r.available), 0);
   const tot = held + rej + res + av || 1;
@@ -289,7 +293,7 @@ const ICONS: Record<string, string> = {
   employees: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M20 21v-2a4 4 0 0 0-3-4 M17 3a4 4 0 0 1 0 8', attendance: 'M12 8v5l3 2 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
   leave: 'M3 5h18v16H3z M3 10h18 M8 3v4 M16 3v4', payroll: 'M3 5h17v15H3z M3 5V3h14 M15 10h7v6h-7z', users: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
   owner: 'M3 3h18v6H3z M3 13h8v8H3z M15 13h6v8h-6z', escalations: 'M12 2 2 20h20z M12 9v5 M12 17h.01', crm: 'M16 11a4 4 0 1 0-8 0 M4 21a8 8 0 0 1 16 0', quotes: 'M6 3h9l4 4v14H6z M9 12h7 M9 16h7', materials: 'M4 7l8-4 8 4-8 4z M4 12l8 4 8-4 M4 17l8 4 8-4', mtypes: 'M3 6h18 M3 12h12 M3 18h8', vendors: 'M3 21V8l9-5 9 5v13 M9 21v-6h6v6', clients: 'M17 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2 M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M21 21v-2a4 4 0 0 0-3-3.9', aimodels: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z',  sales: 'M3 17l5-5 4 4 8-9 M15 7h5v5', barcodes: 'M4 5v14 M7 5v14 M11 5v14 M14 5v14 M18 5v14 M21 5v14', reports: 'M4 20V10 M10 20V4 M16 20v-7 M22 20H2',
-  mslfg: 'M20 12 12 20 4 12V4h8z M8 8h.01', msltype: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z', msl: 'M4 20h16 M4 20V10 M10 20V4 M16 20v-7 M3 14h18', storage: 'M4 4h16v16H4z M4 10h16 M4 15h16 M12 4v16', warehouses: 'M3 21V9l9-6 9 6v12 M7 21v-8h10v8 M7 17h10', approvals: 'M9 12l2 2 4-4 M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z', rates: 'M4 19V5 M4 19h16 M8 15l3-4 3 2 5-6', vorders: 'M6 3h9l4 4v14H6z M9 12h7 M9 16h7', vmaterials: 'M4 7l8-4 8 4-8 4z M4 12l8 4 8-4 M4 17l8 4 8-4', vcourier: 'M3 7h11v10H3z M14 10h4l3 3v4h-7 M7 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4 M17 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4', vchat: 'M4 5h16v11H8l-4 4z', vinbox: 'M3 12h5l2 3h4l2-3h5 M5 5h14l2 7v7H3v-7z', finished: 'M20 12 12 20 4 12V4h8z M8 8h.01', brands: 'M12 2l3 7h7l-5.5 4.5 2 7.5-6.5-4.5-6.5 4.5 2-7.5L2 9h7z', categories: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z', colours: 'M12 3a9 9 0 1 0 0 18c1 0 2-1 2-2s-1-2 0-3 3 0 4-1 3-3 3-5c0-4-4-7-9-7z M7.5 11h.01 M10.5 7.5h.01 M15 7.5h.01',
+  mslfg: 'M20 12 12 20 4 12V4h8z M8 8h.01', msltype: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z', fabricsamples: 'M4 4h16v16H4z M4 9h16 M9 4v16', productsamples: 'M8 3l4 3 4-3 4 4-3 3v11H7V10L4 7z', msl: 'M4 20h16 M4 20V10 M10 20V4 M16 20v-7 M3 14h18', storage: 'M4 4h16v16H4z M4 10h16 M4 15h16 M12 4v16', warehouses: 'M3 21V9l9-6 9 6v12 M7 21v-8h10v8 M7 17h10', approvals: 'M9 12l2 2 4-4 M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z', rates: 'M4 19V5 M4 19h16 M8 15l3-4 3 2 5-6', vorders: 'M6 3h9l4 4v14H6z M9 12h7 M9 16h7', vmaterials: 'M4 7l8-4 8 4-8 4z M4 12l8 4 8-4 M4 17l8 4 8-4', vcourier: 'M3 7h11v10H3z M14 10h4l3 3v4h-7 M7 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4 M17 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4', vchat: 'M4 5h16v11H8l-4 4z', vinbox: 'M3 12h5l2 3h4l2-3h5 M5 5h14l2 7v7H3v-7z', finished: 'M20 12 12 20 4 12V4h8z M8 8h.01', brands: 'M12 2l3 7h7l-5.5 4.5 2 7.5-6.5-4.5-6.5 4.5 2-7.5L2 9h7z', categories: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z', colours: 'M12 3a9 9 0 1 0 0 18c1 0 2-1 2-2s-1-2 0-3 3 0 4-1 3-3 3-5c0-4-4-7-9-7z M7.5 11h.01 M10.5 7.5h.01 M15 7.5h.01',
   roles: 'm12 2 9 4v6c0 5-9 10-9 10S3 17 3 12V6z', signins: 'M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2 M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2' };
 const icon = (id: string) => raw(`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[id] ?? ICONS.overview}"/></svg>`);
 const initials = (n: string) => n.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
@@ -308,7 +312,7 @@ function shell(content: Raw): string {
     <div class="workspace"><b>Kalyani Plant 1</b><small>Demo data, this browser only</small></div>
     <div class="nav-scroll"><nav class="side" aria-label="Sections">
       ${vis.vendor ? '' : html`<a href="#overview" class="${S.view === 'overview' ? 'on' : ''}" data-view="overview">${icon('overview')}Overview</a>`}
-      ${GROUPS.filter((g) => (vis.vendor ? g.key === 'vendor' : g.key !== 'vendor')) /* a vendor sees only the vendor app */.filter((g) => (g.key !== 'ops' || vis.ops) && (g.key !== 'control' || vis.owner || vis.esc) && (g.key !== 'reports' || vis.rep) && (g.key !== 'masters' || vis.masters) && (g.key !== 'stock' || vis.mat) && (g.key !== 'products' || vis.prod) && (g.key !== 'planning' || vis.plan) && (g.key !== 'work' || vis.work)).map((g) => { const its = items(g); const has = its.some((n) => n.id === S.view); if (has) navOpen.add(g.key); const o = navOpen.has(g.key); return html`<button type="button" class="grp ${o ? 'open' : ''} ${has ? 'cur' : ''}" data-grp="${g.key}" aria-expanded="${o}">${g.title}<span class="grp-n">${its.length}</span>${raw('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>')}</button><div class="grp-items ${o ? '' : 'shut'}" data-items="${g.key}">${its.map((n) => html`<a href="#${n.id}" class="${n.id === S.view ? 'on' : ''}" data-view="${n.id}" title="${n.hint}">${icon(n.id)}${n.label}</a>`)}</div>`; })}
+      ${GROUPS.filter((g) => (vis.vendor ? g.key === 'vendor' : g.key !== 'vendor')) /* a vendor sees only the vendor app */.filter((g) => (g.key !== 'ops' || vis.ops) && (g.key !== 'control' || vis.owner || vis.esc) && (g.key !== 'reports' || vis.rep) && (g.key !== 'masters' || vis.masters) && (g.key !== 'stock' || vis.mat) && (g.key !== 'sampling' || vis.sample) && (g.key !== 'products' || vis.prod) && (g.key !== 'planning' || vis.plan) && (g.key !== 'work' || vis.work)).map((g) => { const its = items(g); const has = its.some((n) => n.id === S.view); if (has) navOpen.add(g.key); const o = navOpen.has(g.key); return html`<button type="button" class="grp ${o ? 'open' : ''} ${has ? 'cur' : ''}" data-grp="${g.key}" aria-expanded="${o}">${g.title}<span class="grp-n">${its.length}</span>${raw('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>')}</button><div class="grp-items ${o ? '' : 'shut'}" data-items="${g.key}">${its.map((n) => html`<a href="#${n.id}" class="${n.id === S.view ? 'on' : ''}" data-view="${n.id}" title="${n.hint}">${icon(n.id)}${n.label}</a>`)}</div>`; })}
     </nav></div>
     <div class="side-bottom"><button class="ghost reset" data-act="reset">Reset demo data</button></div>
   </aside>
@@ -371,6 +375,7 @@ async function computeVis() {
     ai: await can(db, uid(), 'ai.manage', { anySite: true }),
     vendor: await can(db, uid(), 'vendor.portal', { anySite: true }),
     vinbox: await can(db, uid(), 'vendor.inbox', { anySite: true }),
+    sample: (await can(db, uid(), 'sample.view', { anySite: true })) || (await can(db, uid(), 'vendor.inbox', { anySite: true })),
     mat: await can(db, uid(), 'item.view', { anySite: true }),
     ven: await can(db, uid(), 'partner.view', { anySite: true }),
     prod: await can(db, uid(), 'bom.view', { anySite: true }),
@@ -385,7 +390,7 @@ async function computeVis() {
 const VIEWS: Record<View, () => Promise<Raw>> = {
   overview, po: poView, receiving: receivingView, quality: qualityView, stock: stockView, audit: auditView,
   employees: H.employeesView, attendance: H.attendanceView, leave: H.leaveView, payroll: H.payrollView,
-  owner: O.ownerView, escalations: O.escalationsView, reports: P.reportsView, barcodes: B.barcodesView, materials: MX.materialsView, mtypes: MX.typesView, vendors: MX.vendorsView, rates: RT.ratesView, approvals: AP.approvalsView, warehouses: WH.warehousesView, msl: SM.mslView, msltype: SM.mslTypeView, mslfg: SM.mslFgView, storage: SM.storageView, vorders: VP.ordersView, vmaterials: VP.materialsView, vcourier: VP.courierView, vchat: VP.chatView, vinbox: VP.inboxView, finished: CT.finishedView, brands: CT.brandsView, categories: CT.categoriesView, colours: CT.coloursView, work: WK.workView, products: BM.productsView, planning: PN.planningView, aimodels: AI.aiView, users: A.usersView, roles: A.rolesView, signins: A.signinsView, account: A.accountView,
+  owner: O.ownerView, escalations: O.escalationsView, reports: P.reportsView, barcodes: B.barcodesView, materials: MX.materialsView, mtypes: MX.typesView, vendors: MX.vendorsView, rates: RT.ratesView, approvals: AP.approvalsView, warehouses: WH.warehousesView, msl: SM.mslView, fabricsamples: SP.fabricSamplesView, productsamples: SP.productSamplesView, msltype: SM.mslTypeView, mslfg: SM.mslFgView, storage: SM.storageView, vorders: VP.ordersView, vmaterials: VP.materialsView, vcourier: VP.courierView, vchat: VP.chatView, vinbox: VP.inboxView, finished: CT.finishedView, brands: CT.brandsView, categories: CT.categoriesView, colours: CT.coloursView, work: WK.workView, products: BM.productsView, planning: PN.planningView, aimodels: AI.aiView, users: A.usersView, roles: A.rolesView, signins: A.signinsView, account: A.accountView,
 };
 
 let queued = false;
@@ -414,6 +419,7 @@ async function render() {
   if (keep.f && !keep.f.startsWith('ag-')) (document.getElementById(keep.f) as HTMLElement | null)?.focus();
   void AG.sync();
   void MX.loadSampleImages();
+  void SP.loadImages();
 }
 R.render = render;
 
@@ -457,6 +463,7 @@ document.addEventListener('click', async (ev) => {
   if (await MX.onClick(t)) return;
   if (await CT.onClick(t)) return;
   if (await AP.onClick(t)) return;
+  if (await SP.onClick(t)) return;
   if (await SM.onClick(t)) return;
   if (await WH.onClick(t)) return;
   if (await RT.onClick(t)) return;
@@ -522,6 +529,7 @@ document.addEventListener('submit', async (ev) => {
   if (await CT.onSubmit(f.dataset.form!, f)) return;
   if (await WH.onSubmit(f.dataset.form!, f as HTMLFormElement)) return;
   if (await SM.onSubmit(f.dataset.form!)) return;
+  if (await SP.onSubmit(f.dataset.form!, f)) return;
   if (await RT.onSubmit(f.dataset.form!)) return;
   if (await VP.onSubmit(f.dataset.form!, f)) return;
   if (await AI.onSubmit(f.dataset.form!, f)) return;
@@ -556,6 +564,7 @@ document.addEventListener('change', async (ev) => {
   if (await MX.onChange(t)) return;
   if (await CT.onChange(t)) return;
   if (await SM.onChange(t)) return;
+  if (await SP.onChange(t)) return;
   if (await VP.onChange(t)) return;
   if (await RT.onChange(t)) return;
   if (await BM.onChange(t)) return;
@@ -573,6 +582,7 @@ document.addEventListener('input', async (ev) => {
   if (await CT.onInput(t)) return;
   if (await RT.onInput(t)) return;
   if (await SM.onInput(t)) return;
+  if (await SP.onInput(t)) return;
   if (t.id === 'q-width' || t.id === 'q-gsm') { // live: metres (or kg) of this roll from its width and GSM
     const o = document.getElementById('q-metres'); const w = Number(val('q-width')), g = Number(val('q-gsm')); if (!o) return;
     const n = Number(o.dataset.qty), perKg = w > 0 && g > 0 ? 1000 / (g * (w / 100)) : 0;

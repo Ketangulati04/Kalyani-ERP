@@ -179,7 +179,7 @@ export async function listParcels(db: Db, userId: string, partnerId?: string) {
 export async function parcelPhoto(db: Db, userId: string, id: string) {
   const v = await vendorOf(db, userId);
   const r = (await db.query('SELECT partner_id, photo_mime AS mime, photo_data AS data FROM vendor_parcel WHERE id=$1', [id])).rows[0];
-  if (!r || (v ? r.partner_id !== v.id : !(await can(db, userId, 'vendor.inbox', ANY))) || !r.data) throw notFound('Photo');
+  if (!r || (v ? r.partner_id !== v.id : !(await can(db, userId, 'vendor.inbox', ANY)) && !(await can(db, userId, 'sample.view', ANY))) || !r.data) throw notFound('Photo');
   return { mime: r.mime as string, data: r.data as string };
 }
 /** The company: the parcel has arrived; then approve, reject or ask for another sample, with a comment the vendor sees. */
@@ -291,7 +291,7 @@ export async function markUpdatesSeen(ctx: Ctx) {
 
 /** The company records a new-material sample a vendor handed over or emailed (no courier): it arrives as received, waiting for a decision. */
 export async function recordSample(ctx: Ctx, i: SampleInfo & { partnerId: string; remarks?: string; photo?: { mime: string; dataBase64: string } }) {
-  await assertCan(ctx.db, ctx.actor.id, 'vendor.inbox', ANY);
+  if (!(await can(ctx.db, ctx.actor.id, 'sample.manage', ANY))) await assertCan(ctx.db, ctx.actor.id, 'vendor.inbox', ANY);
   if (!(await ctx.db.query('SELECT 1 FROM partner WHERE id=$1 AND (is_vendor OR is_subcontractor)', [i.partnerId])).rowCount) throw notFound('Vendor');
   const sm = sampleOf('material_sample', i); const ph = image(i.photo?.mime, i.photo?.dataBase64);
   const site = (await ctx.db.query('SELECT id FROM site ORDER BY code LIMIT 1')).rows[0].id;
