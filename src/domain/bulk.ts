@@ -14,7 +14,7 @@ export const toCsv = (head: string[], rows: unknown[][]) => [head.join(','), ...
 /** Every SKU of every article with its piece and box barcode, like the CRM app's barcodes file. */
 export const SKU_CSV = 'article,colour_code,cup,size,piece_barcode,box_barcode';
 export const HEADS = {
-  vendors: { header: 'code,name,gstin,pan,city,state,phone,email,payment_days,contact_name,contact_phone', sample: ',Om Trims,24AAACO1111F1Z4,AAACO1111F,Surat,Gujarat,9824011122,orders@omtrims.example,30,Raju,9824011122' },
+  vendors: { header: 'code,name,type,gstin,pan,city,state,phone,email,payment_days,contact_name,contact_phone', sample: ',Om Trims,purchase,24AAACO1111F1Z4,AAACO1111F,Surat,Gujarat,9824011122,orders@omtrims.example,30,Raju,9824011122' },
   materials: { header: 'code,type,name,description,hsn,gst,reorder_level,unit', sample: ',KNIT,Single jersey 180 GSM white,,6006,5,500,M' },
   skus: { header: SKU_CSV, sample: 'KL-101,BLK,B,32/M,,' },
 } as const;
@@ -27,7 +27,7 @@ export async function exportCsv(db: Db, userId: string, head: Head): Promise<{ c
     const ids = list.map((p) => p.id);
     const full = (await db.query('SELECT id, pan FROM partner WHERE id = ANY($1::uuid[])', [ids])).rows; const pan = new Map(full.map((r) => [r.id, r.pan]));
     const ph = (await db.query(`SELECT DISTINCT ON (partner_id) partner_id, name, phone FROM partner_contact WHERE partner_id = ANY($1::uuid[]) ORDER BY partner_id, is_primary DESC, created_at`, [ids])).rows; const ct = new Map(ph.map((r) => [r.partner_id, r]));
-    return { rows: list.length, file: `${head}.csv`, csv: toCsv(HEADS[head].header.split(','), list.map((p) => [p.code, p.name, p.gstin, pan.get(p.id), p.city, p.state, p.phone, p.email, p.payment_days, ct.get(p.id)?.name, ct.get(p.id)?.phone])) };
+    return { rows: list.length, file: `${head}.csv`, csv: toCsv(HEADS[head].header.split(','), list.map((p) => [p.code, p.name, p.vendor_type === 'subcontract' ? 'sub-contracting' : p.vendor_type, p.gstin, pan.get(p.id), p.city, p.state, p.phone, p.email, p.payment_days, ct.get(p.id)?.name, ct.get(p.id)?.phone])) };
   }
   if (head === 'materials') {
     const list = (await md.listMaterials(db, userId)).filter((m) => m.kind !== 'FG'); // finished goods are articles, on the Finished goods screen

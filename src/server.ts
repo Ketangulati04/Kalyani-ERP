@@ -14,12 +14,17 @@ import * as bcs from './domain/barcodes.js';
 import * as bom from './domain/bom.js';
 import * as bulk from './domain/bulk.js';
 import * as catalog from './domain/catalog.js';
+import * as combo from './domain/combo.js';
+import * as levels from './domain/stock-levels.js';
+import * as rates from './domain/rates.js';
+import * as vp from './domain/vendor-portal.js';
 import * as plan from './domain/planning.js';
 import * as prod from './domain/production.js';
 import { startDailyPlan } from './jobs/daily-plan.js';
 import * as prefs from './domain/prefs.js';
 import * as admin from './domain/admin.js';
 import * as masters from './domain/masters.js';
+import * as gov from './core/governance.js';
 import * as po from './domain/po.js';
 import * as rcv from './domain/receipt.js';
 import * as qc from './domain/qc.js';
@@ -39,7 +44,7 @@ const ver = z.number().int().positive();
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
 export async function buildServer(pool: Pool): Promise<FastifyInstance> {
-  const app = Fastify({ logger: process.env.NODE_ENV !== 'test' && process.env.LOG !== 'off' });
+  const app = Fastify({ logger: process.env.NODE_ENV !== 'test' && process.env.LOG !== 'off', bodyLimit: 5 * 1024 * 1024 }); // room for a 3 MB quotation as base64
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof ZodError) return reply.code(400).send({ error: { code: 'VALIDATION', message: 'Invalid input', details: err.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) } });
@@ -102,13 +107,18 @@ export async function buildServer(pool: Pool): Promise<FastifyInstance> {
   const qs = (r: { query: unknown }) => r.query as Record<string, string | undefined>;
   app.get('/api/material-types', read((db, a) => mdata.listMaterialTypes(db, a.id)));
   app.get('/api/materials', read((db, a, r) => mdata.listMaterials(db, a.id, { q: qs(r).q, typeId: qs(r).type, status: qs(r).status })));
+  app.get('/api/stock-levels', read((db, a) => levels.stockLevels(db, a.id)));
+  cmd('/api/materials/:id/colours', 'item.colours', z.object({ colours: z.array(z.string()).min(1) }), (c, b, p) => levels.addColours(c, { itemId: p.id, colours: b.colours }));
+  cmd('/api/materials/:id/attach-colour', 'item.attach_colour', z.object({ baseId: id, colour: z.string() }), (c, b, p) => levels.attachColour(c, { itemId: p.id, ...b }));
+  cmd('/api/materials/:id/levels', 'item.levels', z.object({ expectedVersion: ver, minStock: z.string().nullish(), reorderLevel: z.string().nullish(), reorderQty: z.string().nullish() }), (c, b, p) => levels.setStockLevels(c, { itemId: p.id, ...b }));
   app.get('/api/materials/:id', read((db, a, r) => mdata.getMaterial(db, a.id, (r.params as { id: string }).id)));
   cmd('/api/material-types', 'mtype.manage', z.object({ code: z.string(), name: z.string(), kind: z.string(), defaultUnit: z.string(), tracking: z.string().optional(), prefix: z.string().optional(), attrs: z.array(z.object({ key: z.string(), label: z.string(), type: z.enum(['number', 'text']), unit: z.string().optional(), required: z.boolean().optional() })).optional() }), (c, b) => mdata.createMaterialType(c, b), true);
   cmd('/api/materials', 'item.create', z.object({ typeId: id, name: z.string(), code: z.string().optional(), unit: z.string().optional(), description: z.string().optional(), hsnCode: z.string().optional(), gstRate: z.string().optional(), reorderLevel: z.string().optional(), attributes: z.record(z.string(), z.unknown()).optional() }), (c, b) => mdata.createMaterial(c, b), true);
   cmd('/api/materials/import', 'item.create', z.object({ csv: z.string(), dryRun: z.boolean().optional() }), (c, b) => mdata.importMaterials(c, b.csv, b.dryRun));
-  app.get('/api/parties', read((db, a, r) => mdata.listParties(db, a.id, { role: 'vendor', q: qs(r).q, status: qs(r).status })));
+  app.get('/api/parties', read((db, a, r) => mdata.listParties(db, a.id, { role: 'vendor', type: qs(r).type === 'purchase' || qs(r).type === 'subcontract' ? qs(r).type as 'purchase' | 'subcontract' : undefined, q: qs(r).q, status: qs(r).status })));
+  cmd('/api/parties/:id/edit', 'partner.edit', z.object({ expectedVersion: ver, name: z.string().optional(), vendorType: z.enum(['purchase', 'subcontract', 'both']).optional(), gstin: z.string().optional(), pan: z.string().optional(), city: z.string().optional(), state: z.string().optional(), phone: z.string().optional(), email: z.string().optional(), paymentDays: z.number().int().nullable().optional(), notes: z.string().optional(), bankAccount: z.string().optional() }), (c, b, p) => mdata.updateParty(c, { partnerId: p.id, ...b }));
   app.get('/api/parties/:id', read((db, a, r) => mdata.getParty(db, a.id, (r.params as { id: string }).id)));
-  cmd('/api/parties', 'partner.create', z.object({ name: z.string(), role: z.enum(['vendor', 'subcontractor']), gstin: z.string().optional(), pan: z.string().optional(), city: z.string().optional(), state: z.string().optional(), phone: z.string().optional(), email: z.string().optional(), paymentDays: z.number().int().optional(), bankAccount: z.string().optional(), billing: z.object({ label: z.string().optional(), line1: z.string(), line2: z.string().optional(), city: z.string().optional(), state: z.string().optional(), pincode: z.string().optional(), contactName: z.string().optional(), phone: z.string().optional(), gstin: z.string().optional() }).optional(), shipping: z.object({ label: z.string().optional(), line1: z.string(), line2: z.string().optional(), city: z.string().optional(), state: z.string().optional(), pincode: z.string().optional(), contactName: z.string().optional(), phone: z.string().optional(), gstin: z.string().optional() }).optional(), shippingSameAsBilling: z.boolean().optional() }), (c, b) => mdata.createParty(c, b), true);
+  cmd('/api/parties', 'partner.create', z.object({ name: z.string(), role: z.enum(['vendor', 'subcontractor']), vendorType: z.enum(['purchase', 'subcontract', 'both']).optional(), gstin: z.string().optional(), pan: z.string().optional(), city: z.string().optional(), state: z.string().optional(), phone: z.string().optional(), email: z.string().optional(), paymentDays: z.number().int().optional(), bankAccount: z.string().optional(), billing: z.object({ label: z.string().optional(), line1: z.string(), line2: z.string().optional(), city: z.string().optional(), state: z.string().optional(), pincode: z.string().optional(), contactName: z.string().optional(), phone: z.string().optional(), gstin: z.string().optional() }).optional(), shipping: z.object({ label: z.string().optional(), line1: z.string(), line2: z.string().optional(), city: z.string().optional(), state: z.string().optional(), pincode: z.string().optional(), contactName: z.string().optional(), phone: z.string().optional(), gstin: z.string().optional() }).optional(), shippingSameAsBilling: z.boolean().optional() }), (c, b) => mdata.createParty(c, b), true);
   cmd('/api/parties/:id/addresses', 'partner.edit', z.object({ label: z.string().optional(), line1: z.string(), line2: z.string().optional(), city: z.string().optional(), state: z.string().optional(), pincode: z.string().optional(), contactName: z.string().optional(), phone: z.string().optional(), gstin: z.string().optional(), kind: z.enum(['registered', 'billing', 'shipping', 'works']), makeDefault: z.boolean().optional() }), (c, b, p) => mdata.addAddress(c, { ...b, partnerId: p.id }), true);
   cmd('/api/addresses/:id/update', 'partner.edit', z.object({ label: z.string().optional(), line1: z.string(), line2: z.string().optional(), city: z.string().optional(), state: z.string().optional(), pincode: z.string().optional(), contactName: z.string().optional(), phone: z.string().optional(), gstin: z.string().optional() }), (c, b, p) => mdata.updateAddress(c, { ...b, addressId: p.id }));
   cmd('/api/addresses/:id/default', 'partner.edit', none, (c, _b, p) => mdata.setDefaultAddress(c, { addressId: p.id }));
@@ -177,6 +187,11 @@ export async function buildServer(pool: Pool): Promise<FastifyInstance> {
   cmd('/api/escalations/:id/cancel', 'escalation.cancel', z.object({ reason: z.string().min(3) }), (c, b, p) => owner.cancelEscalation(c, { escalationId: p.id, reason: b.reason }));
   cmd('/api/escalations/sweep', 'escalation.sweep', z.object({ asOf: z.string().optional() }), (c, b) => owner.sweepEscalations(c, b));
   cmd('/api/owner/override', 'owner.override', z.object({ entityType: itemType, entityId: id, decision: z.enum(['approve', 'reject']), reason: z.string().min(10) }), (c, b) => owner.ownerOverride(c, b));
+  // ── owner approval of masters ──
+  app.get('/api/master-changes', read((db, a, r) => gov.listChanges(db, a.id, { status: (r.query as { status?: string }).status })));
+  cmd('/api/master-changes/:id/approve', 'change.approve', z.object({ note: z.string().optional() }), (c, b, p) => gov.approveChange(c, { changeId: p.id, note: b.note }));
+  cmd('/api/master-changes/:id/reject', 'change.reject', z.object({ reason: z.string().min(3) }), (c, b, p) => gov.rejectChange(c, { changeId: p.id, reason: b.reason }));
+  cmd('/api/master-changes/switch', 'governance.switch', z.object({ on: z.boolean() }), (c, b) => gov.switchOwnerApproval(c, b));
   app.get('/api/me', read((db, a) => q.myAccess(db, a.id).then((access) => ({ user: a.username, access }))));
   app.get('/api/items', read((db, a) => q.listItems(db, a.id)));
   app.get('/api/partners', read((db, a) => q.listPartners(db, a.id)));
@@ -219,7 +234,27 @@ export async function buildServer(pool: Pool): Promise<FastifyInstance> {
   cmd('/api/partners/:id/submit', 'partner.submit', ev, (c, b, p) => masters.submitPartner(c, { partnerId: p.id, expectedVersion: b.expectedVersion }));
   cmd('/api/partners/:id/verify-bank', 'partner.bank.verify', ev, (c, b, p) => masters.verifyPartnerBank(c, { partnerId: p.id, expectedVersion: b.expectedVersion }));
   cmd('/api/partners/:id/approve', 'partner.approve', ev, (c, b, p) => masters.approvePartner(c, { partnerId: p.id, expectedVersion: b.expectedVersion }));
-  cmd('/api/rates', 'rate.propose', z.object({ partnerId: id, itemId: id, rate: pos, effectiveFrom: date, minQty: pos.optional() }), (c, b) => masters.proposeRate(c, b), true);
+  cmd('/api/rates', 'rate.propose', z.object({ partnerId: id, itemId: id, rate: pos, effectiveFrom: date, effectiveTo: date.nullish(), minQty: pos.optional(), kind: z.enum(['purchase', 'job']).optional(), process: z.string().optional(), quoteRef: z.string().optional(), note: z.string().optional() }), (c, b) => masters.proposeRate(c, b), true);
+  app.get('/api/rates', read((db, a, r) => { const q = r.query as Record<string, string | undefined>; return rates.listRates(db, a.id, { kind: q.kind === 'job' || q.kind === 'purchase' ? q.kind : undefined, partnerId: q.vendor, itemId: q.item, status: q.status, on: q.on, q: q.q }); }));
+  cmd('/api/rates/:id/quotation', 'rate.quote', z.object({ fileName: z.string(), mime: z.string(), dataBase64: z.string().max(4_300_000) }), (c, b, p) => rates.attachQuote(c, { rateId: p.id, ...b }));
+  // ── vendor app (a vendor's own data only) and the company's vendor inbox ──
+  const img = z.object({ mime: z.string(), dataBase64: z.string().max(4_300_000) });
+  const dates = z.array(z.object({ lineId: id, date })).optional();
+  app.get('/api/vendor/orders', read((db, a) => vp.vendorOrders(db, a.id)));
+  cmd('/api/vendor/orders/:id/accept', 'po.vendor_accept', z.object({ dates, note: z.string().optional() }), (c, b, p) => vp.acceptPO(c, { poId: p.id, ...b }));
+  cmd('/api/vendor/orders/:id/update', 'po.vendor_update', z.object({ dates, note: z.string().optional(), dispatched: z.boolean().optional() }), (c, b, p) => vp.postOrderUpdate(c, { poId: p.id, ...b }));
+  app.get('/api/vendor/materials', read((db, a) => vp.vendorMaterials(db, a.id)));
+  cmd('/api/vendor/price-requests', 'rate.vendor_request', z.object({ itemId: id, kind: z.enum(['purchase', 'job']).optional(), process: z.string().optional(), rate: z.string(), effectiveFrom: date, reason: z.string(), quote: img.extend({ fileName: z.string() }).optional() }), (c, b) => vp.requestPrice(c, b));
+  app.get('/api/vendor/parcels', read((db, a, r) => vp.listParcels(db, a.id, (r.query as { vendor?: string }).vendor)));
+  cmd('/api/vendor/parcels', 'parcel.sent', z.object({ purpose: z.string(), courier: z.string(), trackingNo: z.string().optional(), sentOn: date, description: z.string(), poId: id.nullish(), itemId: id.nullish(), colour: z.string().optional(), photo: img.optional() }), (c, b) => vp.sendParcel(c, b), true);
+  cmd('/api/parcels/:id/received', 'parcel.received', none, (c, _b, p) => vp.receiveParcel(c, { parcelId: p.id }));
+  cmd('/api/parcels/:id/decide', 'parcel.decide', z.object({ decision: z.enum(['approved', 'rejected', 'resubmit']), comment: z.string().optional() }), (c, b, p) => vp.decideParcel(c, { parcelId: p.id, ...b }));
+  app.get('/api/vendor/messages', read((db, a, r) => vp.thread(db, a.id, (r.query as { vendor?: string }).vendor)));
+  cmd('/api/vendor/messages', 'vendor.message', z.object({ partnerId: id.optional(), body: z.string().max(2000).optional(), image: img.optional() }), (c, b) => vp.postMessage(c, b));
+  app.get('/api/vendor-inbox', read((db, a) => vp.inbox(db, a.id)));
+  cmd('/api/vendor-inbox/seen', 'vendor.updates_seen', none, (c) => vp.markUpdatesSeen(c));
+  cmd('/api/vendors/:id/app-user', 'vendor.user', z.object({ username: z.string(), displayName: z.string(), password: z.string() }), (c, b, p) => vp.addVendorUser(c, { partnerId: p.id, ...b }), true);
+  app.get('/api/quotations/:id', read((db, a, r) => rates.getQuote(db, a.id, (r.params as { id: string }).id)));
   cmd('/api/rates/:id/approve', 'rate.approve', none, (c, _b, p) => masters.approveRate(c, { rateId: p.id }));
 
   // ── products, BOMs and packs ──
@@ -237,11 +272,16 @@ export async function buildServer(pool: Pool): Promise<FastifyInstance> {
   const article = { brandId: id.nullish(), categoryId: id.nullish(), commodity: z.string().nullish(), cups: z.array(z.string()).optional(), packing: z.string().optional(),
     rate: z.string().nullish(), mrp: z.string().nullish(), launchedOn: z.string().nullish(), hsnCode: z.string().optional(), gstRate: z.string().optional(), description: z.string().optional() };
   cmd('/api/styles', 'style.create', z.object({ code: z.string(), name: z.string(), category: z.string().optional(), sizes: z.array(z.string()), colours: z.array(z.union([colour, z.string()])), ...article }), (c, b) => bom.createStyle(c, b), true);
-  cmd('/api/styles/:id/edit', 'style.update', z.object({ expectedVersion: ver, name: z.string().optional(), category: z.string().optional(), sizes: z.array(z.string()).optional(), colours: z.array(z.union([colour, z.string()])).optional(), status: z.enum(['active', 'close', 'disable']).optional(), ...article }), (c, b, p) => bom.updateStyle(c, { styleId: p.id, ...b }));
+  cmd('/api/styles/:id/edit', 'style.update', z.object({ expectedVersion: ver, name: z.string().optional(), category: z.string().optional(), sizes: z.array(z.string()).optional(), colours: z.array(z.union([colour, z.string()])).optional(), status: z.enum(['active', 'disable']).optional(), ...article }), (c, b, p) => bom.updateStyle(c, { styleId: p.id, ...b }));
   cmd('/api/styles/:id/skus', 'style.skus', z.object({ combos: z.array(z.object({ size: z.string(), colour: z.string(), cup: z.string().optional() })).optional() }), (c, b, p) => bom.createSkus(c, { styleId: p.id, combos: b.combos }));
   cmd('/api/styles/:id/barcodes', 'style.barcodes', none, (c, _b, p) => catalog.fillEans(c, p.id));
   cmd('/api/skus/:id/barcode', 'sku.barcode', z.object({ kind: z.enum(['piece', 'box']), code: z.string() }), (c, b, p) => catalog.setEan(c, { skuId: p.id, kind: b.kind, code: b.code }));
   app.get('/api/barcodes/ean/:code', read((db, a, r) => catalog.findEan(db, a.id, (r.params as { code: string }).code)));
+  const comboLines = z.array(z.object({ colour: z.string(), qty: z.number().int() })).min(1);
+  cmd('/api/styles/:id/combos', 'combo.create', z.object({ code: z.string(), name: z.string(), lines: comboLines, sizes: z.array(z.string()).optional(), cups: z.array(z.string()).optional(), packing: z.string().optional(), rate: z.string().nullish(), mrp: z.string().nullish(), launchedOn: z.string().nullish(), description: z.string().optional() }), (c, b, p) => combo.createCombo(c, { parentId: p.id, ...b }), true);
+  cmd('/api/combos/:id/lines', 'combo.lines', z.object({ lines: comboLines }), (c, b, p) => combo.setComboLines(c, { styleId: p.id, lines: b.lines }));
+  app.get('/api/combos/:id', read((db, a, r) => combo.getCombo(db, a.id, (r.params as { id: string }).id, (r.query as { site?: string }).site)));
+  cmd('/api/combos/make', 'combo.make', z.object({ siteId: id, comboSkuId: id, qty: z.number().int() }), (c, b) => combo.makeCombos(c, b));
   app.get('/api/catalog/options', read(async () => ({ packings: catalog.PACKINGS, commodities: catalog.COMMODITIES, cups: catalog.CUPS, statuses: catalog.ARTICLE_STATUS })));
   for (const [path, kind] of [['brands', 'brand'], ['categories', 'category'], ['colours', 'colour']] as const) {
     app.get(`/api/${path}`, read((db, a) => catalog.listMasters(db, a.id, kind)));

@@ -2,25 +2,32 @@ import type { World } from './demo.js';
 import * as masters from '../domain/masters.js';
 import * as md from '../domain/master-data.js';
 import * as bom from '../domain/bom.js';
+import * as admin from '../domain/admin.js';
 import { seedArticles } from './catalog-demo.js';
 
 const A = md.parseAttrs;
-export const TYPES: { code: string; name: string; kind: string; unit: string; tracking: string; prefix: string; attrs: string }[] = [
-  { code: 'KNIT', name: 'Knit fabric', kind: 'FABRIC', unit: 'M', tracking: 'ROLL', prefix: 'FAB', attrs: 'Width|number|cm|required\nGSM|number||required\nComposition|text' },
-  { code: 'WOVEN', name: 'Woven fabric', kind: 'FABRIC', unit: 'M', tracking: 'ROLL', prefix: 'WVN', attrs: 'Width|number|cm|required\nGSM|number\nWeave|text' },
-  { code: 'ELASTIC', name: 'Elastic and tapes', kind: 'TRIM', unit: 'M', tracking: 'LOT', prefix: 'TRM', attrs: 'Width|number|mm|required\nColour|text' },
-  { code: 'THREAD', name: 'Thread', kind: 'TRIM', unit: 'KG', tracking: 'LOT', prefix: 'THR', attrs: 'Count|text|required\nColour|text' },
-  { code: 'HARDWARE', name: 'Hooks, zips and buttons', kind: 'TRIM', unit: 'PC', tracking: 'LOT', prefix: 'HWR', attrs: 'Size|text\nFinish|text' },
-  { code: 'CUP', name: 'Bra cups and foam', kind: 'CUP', unit: 'PC', tracking: 'LOT', prefix: 'CUP', attrs: 'Cup size|text|required\nMoulding|text' },
-  { code: 'LABEL', name: 'Labels and tags', kind: 'PACKING', unit: 'PC', tracking: 'NONE', prefix: 'LBL', attrs: 'Printed text|text' },
-  { code: 'CARTON', name: 'Cartons and poly bags', kind: 'PACKING', unit: 'PC', tracking: 'NONE', prefix: 'PKG', attrs: 'Size|text|required' },
-  { code: 'GARMENT', name: 'Finished garments', kind: 'FG', unit: 'PC', tracking: 'LOT', prefix: 'FG', attrs: 'Size|text|required\nColour|text' },
+/** unit is the BOM (stock) unit; buy = [purchase unit, BOM units in one]; alt = [alternate unit, alternate units in one BOM unit]; pack = purchase units per pack. */
+export const TYPES: { code: string; name: string; kind: string; unit: string; tracking: string; prefix: string; attrs: string; buy?: [string, number]; alt?: [string, number]; pack?: number }[] = [
+  { code: 'KNITKG', name: 'Knit fabric', kind: 'FABRIC', unit: 'KG', tracking: 'ROLL', prefix: 'KNT', attrs: 'Width|number|cm|required\nGSM|number||required\nComposition|text', buy: ['KG', 1], alt: ['M', 0] },
+  { code: 'KNIT', name: 'Knit fabric (older, kept in metres)', kind: 'FABRIC', unit: 'M', tracking: 'ROLL', prefix: 'FAB', attrs: 'Width|number|cm|required\nGSM|number||required\nComposition|text', buy: ['KG', 3.5], alt: ['YD', 1.0936] },
+  { code: 'WOVEN', name: 'Woven fabric', kind: 'FABRIC', unit: 'M', tracking: 'ROLL', prefix: 'WVN', attrs: 'Width|number|cm|required\nGSM|number\nWeave|text', alt: ['YD', 1.0936] },
+  { code: 'ELASTIC', name: 'Elastic and tapes', kind: 'TRIM', unit: 'M', tracking: 'LOT', prefix: 'TRM', attrs: 'Width|number|mm|required\nColour|text', buy: ['ROLL', 50] },
+  { code: 'THREAD', name: 'Thread', kind: 'TRIM', unit: 'KG', tracking: 'LOT', prefix: 'THR', attrs: 'Count|text|required\nColour|text', buy: ['CONE', 0.25], pack: 12 },
+  { code: 'HARDWARE', name: 'Hooks, zips and buttons', kind: 'TRIM', unit: 'PC', tracking: 'LOT', prefix: 'HWR', attrs: 'Size|text\nFinish|text', buy: ['PKT', 100] },
+  { code: 'CUP', name: 'Bra cups and foam', kind: 'CUP', unit: 'PC', tracking: 'LOT', prefix: 'CUP', attrs: 'Cup size|text|required\nMoulding|text', alt: ['PAIR', 0.5], pack: 100 },
+  { code: 'LABEL', name: 'Labels and tags', kind: 'PACKING', unit: 'PC', tracking: 'NONE', prefix: 'LBL', attrs: 'Printed text|text', pack: 1000 },
+  { code: 'CARTON', name: 'Cartons and poly bags', kind: 'PACKING', unit: 'PC', tracking: 'NONE', prefix: 'PKG', attrs: 'Size|text|required', pack: 50 },
+  { code: 'GARMENT', name: 'Finished garments', kind: 'FG', unit: 'PC', tracking: 'LOT', prefix: 'FG', attrs: 'Size|text|required\nColour|text', alt: ['DOZ', 0.083333] },
 ];
 
 /** Material types, a fuller materials list, vendors with contacts, addresses and rate cards. */
 export async function seedMastersDemo(w: World) {
   const t: Record<string, string> = {};
-  for (const x of TYPES) t[x.code] = (await w.as('md', (c) => md.createMaterialType(c, { code: x.code, name: x.name, kind: x.kind, defaultUnit: x.unit, tracking: x.tracking, prefix: x.prefix, attrs: A(x.attrs) }))).id;
+  // more units that vendors sell in
+  for (const [code, name, precision] of [['ROLL', 'Roll', 0], ['BOX', 'Box', 0], ['CONE', 'Cone', 0], ['PKT', 'Packet', 0], ['DOZ', 'Dozen', 3], ['PAIR', 'Pair', 0], ['YD', 'Yard', 3]] as const)
+    await w.as('md', (c) => admin.createUnit(c, { code, name, precision }));
+  for (const x of TYPES) t[x.code] = (await w.as('md', (c) => md.createMaterialType(c, { code: x.code, name: x.name, kind: x.kind, defaultUnit: x.unit, tracking: x.tracking, prefix: x.prefix, attrs: A(x.attrs),
+    purchaseUnit: x.buy?.[0] ?? (x.pack ? x.unit : null), purchaseFactor: x.buy?.[1] ?? (x.pack ? 1 : null), altUnit: x.alt?.[0] ?? null, altFactor: x.alt?.[1] || null, purchasePack: x.pack ?? null }))).id;
 
   // The two original items get a type.
   for (const [id, code] of [[w.items.fabric, 'KNIT'], [w.items.trim, 'ELASTIC']] as const) {
@@ -47,11 +54,13 @@ export async function seedMastersDemo(w: World) {
   const ctn = await mat('CARTON', 'Export carton 60x40x40', { hsnCode: '4819', gstRate: '12', reorderLevel: '200', attributes: { size: '60x40x40 cm' } });
   await mat('KNIT', 'Single jersey 150 GSM, navy', { hsnCode: '6006', gstRate: '5', attributes: { width: 160, gsm: 150 } }, false); // still a draft
 
+  await mat('KNITKG', 'Cotton lycra jersey 200 GSM, white', { hsnCode: '6006', gstRate: '5', attributes: { width: 180, gsm: 200, composition: '92% cotton, 8% lycra' } });
+  await mat('KNITKG', 'Interlock 240 GSM, grey melange', { hsnCode: '6006', gstRate: '5', attributes: { width: 170, gsm: 240, composition: '100% cotton' } });
   const wbox = await mat('CARTON', 'Retail box 3-pack', { hsnCode: '4819', gstRate: '12', reorderLevel: '300', attributes: { size: '22x16x6 cm' } });
 
   // Vendors: created by the buyer, bank verified by finance, approved by commercial
-  const vend = async (name: string, gstin: string, o: md.PartnerProfile & { contact: { name: string; phone: string; role: string }; line: string; pin: string }, ready = true) => {
-    const p = await w.as('buy', (c) => md.createParty(c, { name, role: 'vendor', gstin, pan: gstin.slice(2, 12), city: o.city, state: o.state, phone: o.phone, email: o.email, paymentDays: o.paymentDays, bankAccount: ready ? String(500100000000 + gstin.charCodeAt(5) * 7919 + gstin.charCodeAt(9) * 104729) : undefined, contact: o.contact }));
+  const vend = async (name: string, gstin: string, o: md.PartnerProfile & { contact: { name: string; phone: string; role: string }; line: string; pin: string; type?: md.VendorType }, ready = true) => {
+    const p = await w.as('buy', (c) => md.createParty(c, { name, role: 'vendor', vendorType: o.type ?? 'purchase', gstin, pan: gstin.slice(2, 12), city: o.city, state: o.state, phone: o.phone, email: o.email, paymentDays: o.paymentDays, bankAccount: ready ? String(500100000000 + gstin.charCodeAt(5) * 7919 + gstin.charCodeAt(9) * 104729) : undefined, contact: o.contact }));
     await w.as('buy', (c) => md.addAddress(c, { partnerId: p.id, kind: 'works', line1: o.line, city: o.city, state: o.state, pincode: o.pin }));
     await w.as('buy', (c) => masters.submitPartner(c, { partnerId: p.id, expectedVersion: 1 }));
     if (ready) {
@@ -62,12 +71,13 @@ export async function seedMastersDemo(w: World) {
   };
   // Sunrise Textiles (V-001) already exists; fill in its profile.
   const v1 = w.vendorId; const v1v = (await w.pool.query('SELECT version FROM partner WHERE id=$1', [v1])).rows[0].version;
-  await w.as('buy', (c) => md.updateParty(c, { partnerId: v1, expectedVersion: v1v, pan: 'ABCDE1234F', city: 'Bengaluru', state: 'Karnataka', phone: '9845011122', email: 'sales@sunrisetextiles.example', paymentDays: 45 }));
+  await w.as('buy', (c) => md.updateParty(c, { partnerId: v1, expectedVersion: v1v, pan: 'ABCDE1234F', city: 'Bengaluru', state: 'Karnataka', phone: '9845011122', email: 'sales@sunrisetextiles.example', paymentDays: 45, vendorType: 'both' })); // sells fabric and also dyes on job work
   await w.as('buy', (c) => md.addContact(c, { partnerId: v1, name: 'S. Gowda', role: 'Sales head', phone: '9845011122', email: 'gowda@sunrisetextiles.example', primary: true }));
   await w.as('buy', (c) => md.addAddress(c, { partnerId: v1, kind: 'works', line1: '14, Peenya Industrial Area', city: 'Bengaluru', state: 'Karnataka', pincode: '560058' }));
   const v2 = await vend('Anand Elastics', '24AAACA4321B1Z7', { city: 'Surat', state: 'Gujarat', phone: '9824055501', email: 'orders@anandelastics.example', paymentDays: 30, contact: { name: 'Mahesh Anand', phone: '9824055501', role: 'Owner' }, line: 'Plot 22, Sachin GIDC', pin: '394230' });
   const v3 = await vend('Galaxy Foam and Cups', '27AAACG9876C1Z3', { city: 'Mumbai', state: 'Maharashtra', phone: '9820099912', email: 'sales@galaxyfoam.example', paymentDays: 60, contact: { name: 'Pooja Shah', phone: '9820099912', role: 'Accounts' }, line: 'Unit 5, Andheri MIDC', pin: '400093' });
   await vend('Shree Packaging', '24AAACS7788D1Z1', { city: 'Ahmedabad', state: 'Gujarat', phone: '9879012300', email: 'info@shreepack.example', paymentDays: 15, contact: { name: 'Kiran Patel', phone: '9879012300', role: 'Sales' }, line: 'Naroda GIDC, Phase 2', pin: '382330' }, false); // awaiting bank verification
+  await vend('Shakti Dyeing and Processing', '33AAACS4455K1Z2', { city: 'Tiruppur', state: 'Tamil Nadu', phone: '9842233445', email: 'jobs@shaktidyeing.example', paymentDays: 30, contact: { name: 'R. Senthil', phone: '9842233445', role: 'Production' }, line: '12, Dyeing Unit Road, Veerapandi', pin: '641605', type: 'subcontract' });
   const rate = async (vendor: string, itemId: string, r: string) => {
     const x = await w.as('buy', (c) => masters.proposeRate(c, { partnerId: vendor, itemId, rate: r, effectiveFrom: '2026-04-01' }));
     await w.as('com', (c) => masters.approveRate(c, { rateId: x.id }));
@@ -82,12 +92,14 @@ export async function seedMastersDemo(w: World) {
   const kly = await id('brand', 'KLY'), brief = await id('product_category', 'BRIEF'); // read before the command: it holds the connection
   const st = await w.as('md', (c) => bom.createStyle(c, { code: 'BRF-01', name: 'Rib brief', brandId: kly, categoryId: brief, packing: 'Single piece', rate: '68.00', mrp: '125.00', hsnCode: '6107', gstRate: '5', sizes: ['S', 'M', 'L', 'XL'], colours: [{ code: 'BLK', name: 'Black' }, { code: 'WHT', name: 'White' }, { code: 'NVY', name: 'Navy' }] }));
   await w.as('md', (c) => bom.createSkus(c, { styleId: st.id }));
+  const shakti = (await w.pool.query(`SELECT id FROM partner WHERE name='Shakti Dyeing and Processing'`)).rows[0].id as string;
   const b = await w.as('md', (c) => bom.startBom(c, { styleId: st.id }));
   const saved = await w.as('md', (c) => bom.saveBomLines(c, { bomId: b.id, expectedRev: b.rev, notes: 'First costed BOM', lines: [
-    { section: 'FABRIC', itemId: rib, qty: '0.2200', wastagePct: '6', qtyBySize: { S: '0.1900', M: '0.2100', L: '0.2400', XL: '0.2700' }, note: 'Body, cut width 150 cm' },
+    { section: 'FABRIC', itemId: rib, qty: '0.2200', wastagePct: '6', qtyBySize: { S: '0.1900', M: '0.2100', L: '0.2400', XL: '0.2700' }, note: 'Body, cut width 150 cm', jobWork: true, jobProcess: 'Dyeing', jobInputItemId: w.items.fabric, jobLossPct: '8', jobPartnerId: shakti },
     { section: 'TRIM', itemId: picot, qty: '0.8000', wastagePct: '3', qtyBySize: { S: '0.7000', M: '0.7600', L: '0.8400', XL: '0.9000' }, note: 'Waist and leg' },
     { section: 'TRIM', itemId: thr, qty: '0.0030', wastagePct: '5' },
-    { section: 'PACKING', itemId: lbl, qty: '1', note: 'Brand label' },
+    { stage: 'STITCHING', section: 'PACKING', itemId: lbl, qty: '1', note: 'Brand label, stitched in at the waist' },
+    { stage: 'PACKING', itemId: ctn, qty: '0.0100', note: 'Export carton, 100 pieces each' },
   ] }));
   await w.as('md', (c) => bom.submitBom(c, { bomId: b.id, expectedRev: saved.rev }));
   const sub = (await w.pool.query('SELECT rev FROM bom WHERE id=$1', [b.id])).rows[0].rev;

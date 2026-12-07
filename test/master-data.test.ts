@@ -90,7 +90,7 @@ describe('vendors', () => {
     expect(v.status).toBe('active');
     const r = await w.as('buy', (c) => md.updateParty(c, { partnerId: v.id, expectedVersion: v.version, bankAccount: '999988887777' }));
     expect(r.sentBack).toBe(true); expect(r.status).toBe('verification'); expect(r.bank_verified_by).toBeNull();
-    await rejects(w.as('buy', (c) => po.createPO(c, { siteId: w.siteId, partnerId: v.id, lines: [{ itemId: w.items.trim, qty: '10', rate: '4' }] } as never)), 'not an active vendor');
+    await rejects(w.as('buy', (c) => po.createPO(c, { siteId: w.siteId, partnerId: v.id, lines: [{ itemId: w.items.trim, qty: '10', rate: '4' }] } as never)), 'not an active purchase vendor');
     const a = (await w.pool.query(`SELECT after FROM audit_log WHERE action='partner.update' AND entity_id=$1 ORDER BY id DESC LIMIT 1`, [v.id])).rows[0].after;
     expect(JSON.stringify(a)).not.toContain('999988887777');
     await w.as('fc', (c) => masters.verifyPartnerBank(c, { partnerId: v.id, expectedVersion: r.version }));
@@ -113,7 +113,7 @@ describe('vendors', () => {
     const s = await w.as('com', (c) => md.suspendParty(c, { partnerId: c1.id, expectedVersion: c1.version, reason: 'Cheque bounced' }));
     expect(s.status).toBe('suspended');
     const po = await import('../src/domain/po.js');
-    await rejects(w.as('buy', (c) => po.createPO(c, { siteId: w.siteId, partnerId: c1.id, lines: [{ itemId: w.items.trim, qty: '10' }] })), 'not an active vendor');
+    await rejects(w.as('buy', (c) => po.createPO(c, { siteId: w.siteId, partnerId: c1.id, lines: [{ itemId: w.items.trim, qty: '10' }] })), 'not an active purchase vendor');
     expect((await w.as('com', (c) => md.reactivateParty(c, { partnerId: c1.id, expectedVersion: s.version }))).status).toBe('active');
   });
   it('lists vendors with totals, search and one waiting for checks; bank is masked for non-finance', async () => {
@@ -126,6 +126,40 @@ describe('vendors', () => {
     const v = (await w.pool.query(`SELECT id FROM partner WHERE code='V-001'`)).rows[0];
     expect((await md.getParty(w.pool, uid('buy'), v.id))!.p.bank_account).toMatch(/^••••/);
     expect((await md.getParty(w.pool, uid('fc'), v.id))!.p.bank_account).toMatch(/^\d+$/);
+  });
+});
+
+describe('vendor types: purchase and sub-contracting', () => {
+  it('lists purchase and sub-contracting vendors, separately or together', async () => {
+    const all = (await md.listParties(w.pool, uid('buy'), { role: 'vendor' }))!;
+    const sub = (await md.listParties(w.pool, uid('buy'), { role: 'vendor', type: 'subcontract' }))!;
+    const pur = (await md.listParties(w.pool, uid('buy'), { role: 'vendor', type: 'purchase' }))!;
+    expect(all.find((x) => x.name === 'Shakti Dyeing and Processing')!.vendor_type).toBe('subcontract');
+    expect(all.find((x) => x.code === 'V-001')!.vendor_type).toBe('both');
+    expect(sub.map((x) => x.name).sort()).toEqual(['Shakti Dyeing and Processing', 'Sunrise Textiles']);
+    expect(pur.some((x) => x.name === 'Shakti Dyeing and Processing')).toBe(false);
+    expect(pur.some((x) => x.code === 'V-001')).toBe(true);
+  });
+  it('a sub-contracting-only vendor cannot be sent a purchase order; the type can change, but not away from open work', async () => {
+    const shakti = (await w.pool.query(`SELECT * FROM partner WHERE name='Shakti Dyeing and Processing'`)).rows[0];
+    expect(shakti).toMatchObject({ is_vendor: false, is_subcontractor: true, status: 'active' });
+    await rejects(w.as('buy', (c) => po.createPO(c, { siteId: w.siteId, partnerId: shakti.id, lines: [{ itemId: w.items.trim, qty: '10', rate: '4' }] } as never)), 'not an active purchase vendor');
+    const both = await w.as('buy', (c) => md.updateParty(c, { partnerId: shakti.id, expectedVersion: shakti.version, vendorType: 'both' }));
+    expect(both).toMatchObject({ is_vendor: true, is_subcontractor: true, sentBack: false });
+    const order = await w.as('buy', (c) => po.createPO(c, { siteId: w.siteId, partnerId: shakti.id, lines: [{ itemId: w.items.trim, qty: '10', rate: '4' }] } as never));
+    await rejects(w.as('buy', (c) => md.updateParty(c, { partnerId: shakti.id, expectedVersion: both.version, vendorType: 'subcontract' })), 'open purchase orders');
+    void order;
+    await rejects(w.as('buy', (c) => md.updateParty(c, { partnerId: shakti.id, expectedVersion: both.version, vendorType: 'customer' as never })), 'Vendor type');
+  });
+  it('the owner can add and edit vendors; the type is read from a CSV column', async () => {
+    const o = await w.as('own', (c) => md.createParty(c, { name: 'Owner Added Dyers', role: 'vendor', vendorType: 'subcontract', city: 'Erode' }));
+    expect(o).toMatchObject({ is_vendor: false, is_subcontractor: true, status: 'draft' });
+    await w.as('own', (c) => md.updateParty(c, { partnerId: o.id, expectedVersion: o.version, city: 'Erode', vendorType: 'both' }));
+    const r = await w.as('buy', (c) => md.importParties(c, 'name,type,city\nCsv Job Works,sub-contracting,Surat\nCsv Both Co,both,Surat\nCsv Bad Co,wholesale,Surat\n', true));
+    expect(r.errors.map((e) => e.row)).toEqual([4]); expect(r.errors[0].message).toContain('Vendor type');
+    const ok = await w.as('buy', (c) => md.importParties(c, 'name,type,city\nCsv Job Works,sub-contracting,Surat\nCsv Both Co,both,Surat\n'));
+    expect(ok.created).toBe(2);
+    expect((await w.pool.query(`SELECT is_vendor, is_subcontractor FROM partner WHERE name='Csv Job Works'`)).rows[0]).toEqual({ is_vendor: false, is_subcontractor: true });
   });
 });
 
@@ -167,5 +201,59 @@ describe('bulk add', () => {
     const d = (await w.pool.query(`SELECT count(*)::int n FROM partner_address WHERE partner_id=$1 AND kind='shipping' AND is_default`, [c.id])).rows[0].n;
     expect(d).toBe(1);
     expect(md.INDIAN_STATES.length).toBe(36);
+  });
+});
+
+describe('units of a material type: purchase, BOM (stock), alternate, pack', () => {
+  const type = async (code: string) => (await w.pool.query('SELECT * FROM material_type WHERE code=$1', [code])).rows[0];
+  it('keeps each type\'s units and conversions, and checks them', async () => {
+    const knit = await type('KNIT');
+    expect(knit).toMatchObject({ default_unit: 'M', purchase_unit: 'KG', alt_unit: 'YD' }); expect(Number(knit.purchase_factor)).toBe(3.5);
+    await rejects(w.as('md', (c) => md.createMaterialType(c, { code: 'LACE', name: 'Lace', kind: 'TRIM', defaultUnit: 'M', purchaseUnit: 'ROLL' })), 'How many M in one ROLL');
+    await rejects(w.as('md', (c) => md.createMaterialType(c, { code: 'LACE', name: 'Lace', kind: 'TRIM', defaultUnit: 'M', altUnit: 'M', altFactor: 1 })), 'must differ');
+    await rejects(w.as('md', (c) => md.createMaterialType(c, { code: 'LACE', name: 'Lace', kind: 'TRIM', defaultUnit: 'M', purchaseUnit: 'NOPE', purchaseFactor: 1 })), 'unknown unit');
+    const lace = await w.as('own', (c) => md.createMaterialType(c, { code: 'LACE', name: 'Lace', kind: 'TRIM', defaultUnit: 'M', purchaseUnit: 'ROLL', purchaseFactor: '25', purchasePack: '4', altUnit: 'YD', altFactor: '1.0936' }));
+    expect(lace).toMatchObject({ purchase_unit: 'ROLL', default_unit: 'M' });               // the owner can make types
+    const up = await w.as('own', (c) => md.updateMaterialType(c, { id: lace.id, defaultUnit: 'KG', purchaseUnit: null, purchaseFactor: null, purchasePack: null }));
+    expect(up).toMatchObject({ default_unit: 'KG', purchase_unit: null, purchase_pack: null }); // no materials yet, so the BOM unit may still change
+    await rejects(w.as('md', (c) => md.updateMaterialType(c, { id: knit.id, defaultUnit: 'KG' })), 'cannot change');
+  });
+  it('purchase orders take whole packs only, and the plan buys whole packs', async () => {
+    const lbl = (await w.pool.query(`SELECT id FROM item WHERE name='Woven brand label'`)).rows[0].id;
+    const u = (await md.itemUnits(w.pool, [lbl])).get(lbl)!;
+    expect(u).toMatchObject({ stockUnit: 'PC', purchaseUnit: 'PC', pack: 1000, step: 1000 });
+    const v2 = (await w.pool.query(`SELECT id FROM partner WHERE name='Anand Elastics'`)).rows[0].id;
+    await rejects(w.as('buy', (c) => po.createPO(c, { siteId: w.siteId, partnerId: v2, lines: [{ itemId: lbl, qty: '1500', rate: '0.6' }] } as never)), '2 packs is 2000 PC');
+    expect((await w.as('buy', (c) => po.createPO(c, { siteId: w.siteId, partnerId: v2, lines: [{ itemId: lbl, qty: '2000', rate: '0.6' }] } as never))).status).toBe('draft');
+    const thr = (await w.pool.query(`SELECT id FROM item WHERE name LIKE 'Polyester thread%'`)).rows[0].id;
+    expect((await md.itemUnits(w.pool, [thr])).get(thr)).toMatchObject({ purchaseUnit: 'CONE', purchaseFactor: 0.25, pack: 12, step: 3 }); // a box of 12 cones = 3 KG
+    expect(md.toPacks(4.2, 3)).toBe(6); expect(md.toPacks(6, 3)).toBe(6); expect(md.toPacks(4.2, null)).toBe(4.2);
+  });
+  it('a material can have its own conversion; fabric bought by weight works it out from width and GSM', async () => {
+    expect(md.fabricFactor('M', 'KG', { width: 160, gsm: 180 })).toBe(3.4722);              // 1000 ÷ (180 × 1.6)
+    expect(md.fabricFactor('M', 'KG', { width: 160 })).toBeNull();
+    const rib = (await w.pool.query(`SELECT * FROM item WHERE name LIKE 'Rib knit 220%'`)).rows[0];
+    expect(rib).toMatchObject({ purchase_factor_src: 'auto' }); expect(Number(rib.purchase_factor)).toBe(3.0303); // 150 cm × 220 GSM
+    expect((await md.itemUnits(w.pool, [rib.id])).get(rib.id)!.purchaseFactor).toBe(3.0303);   // not the type's 3.5
+    const typed = await w.as('md', (c) => md.updateMaterial(c, { itemId: rib.id, expectedVersion: rib.version, purchaseFactor: '2.95' }));
+    expect(typed).toMatchObject({ purchase_factor_src: 'typed' }); expect(Number(typed.purchase_factor)).toBe(2.95);
+    const kept = await w.as('md', (c) => md.updateMaterial(c, { itemId: rib.id, expectedVersion: typed.version, attributes: { width: 140, gsm: 220, composition: 'cotton' } }));
+    expect(Number(kept.purchase_factor)).toBe(2.95);                                         // a typed figure stays when the width changes
+    const back = await w.as('md', (c) => md.updateMaterial(c, { itemId: rib.id, expectedVersion: kept.version, purchaseFactor: null }));
+    expect(back).toMatchObject({ purchase_factor_src: 'auto' }); expect(Number(back.purchase_factor)).toBe(3.2468); // cleared: worked out again for 140 cm
+    const lbl = (await w.pool.query(`SELECT * FROM item WHERE name='Woven brand label'`)).rows[0];
+    await rejects(w.as('md', (c) => md.updateMaterial(c, { itemId: lbl.id, expectedVersion: lbl.version, purchaseFactor: '2' })), 'nothing to convert');
+    await rejects(w.as('md', (c) => md.updateMaterial(c, { itemId: lbl.id, expectedVersion: lbl.version, altFactor: '2' })), 'no alternate unit');
+    const own = await w.as('md', (c) => md.updateMaterial(c, { itemId: lbl.id, expectedVersion: lbl.version, purchasePack: '500' }));
+    expect((await md.itemUnits(w.pool, [own.id])).get(own.id)!.step).toBe(500);              // its own pack instead of the type's 1000
+  });
+  it('the owner can add, edit and submit materials, but not approve their own', async () => {
+    const knit = (await w.pool.query(`SELECT id FROM material_type WHERE code='KNIT'`)).rows[0].id;
+    const m = await w.as('own', (c) => md.createMaterial(c, { typeId: knit, name: 'Owner jersey 200 GSM', attributes: { width: 150, gsm: 200 } }));
+    expect(m).toMatchObject({ status: 'draft', purchase_factor_src: 'auto' });
+    const e = await w.as('own', (c) => md.updateMaterial(c, { itemId: m.id, expectedVersion: m.version, hsnCode: '6006' }));
+    const s = await w.as('own', (c) => masters.submitItem(c, { itemId: m.id, expectedVersion: e.version }));
+    await rejects(w.as('own', (c) => masters.approveItem(c, { itemId: m.id, expectedVersion: s.version })), 'FORBIDDEN');
+    expect((await w.as('eng', (c) => masters.approveItem(c, { itemId: m.id, expectedVersion: s.version }))).status).toBe('active');
   });
 });

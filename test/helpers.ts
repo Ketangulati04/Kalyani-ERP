@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { createPool } from '../src/db/pool.js';
 import { buildWorld, type World } from '../src/seed/demo.js';
+import { setOwnerApproval } from '../src/core/governance.js';
 
 const ADMIN_URL = process.env.PG_ADMIN_URL;
 
@@ -9,7 +10,9 @@ const ADMIN_URL = process.env.PG_ADMIN_URL;
 export async function freshWorld(name: string): Promise<World> {
   if (!ADMIN_URL) {
     const { LitePool } = await import('../ui/lite-pool.js');
-    return buildWorld((await LitePool.create()) as unknown as Parameters<typeof buildWorld>[0]);
+    const w = await buildWorld((await LitePool.create()) as unknown as Parameters<typeof buildWorld>[0]);
+    await setOwnerApproval(w.pool, false); // tests switch owner approval of masters on where they test it
+    return w;
   }
   const db = `erp_test_${name}`;
   const admin = new pg.Client({ connectionString: ADMIN_URL });
@@ -18,7 +21,9 @@ export async function freshWorld(name: string): Promise<World> {
   await admin.query(`CREATE DATABASE ${db}`);
   await admin.end();
   const pool = createPool(ADMIN_URL.replace(/\/postgres$/, `/${db}`), 20);
-  return buildWorld(pool);
+  const w = await buildWorld(pool);
+  await setOwnerApproval(w.pool, false);
+  return w;
 }
 
 export async function rejects(p: Promise<unknown>, code: string, status?: number) {

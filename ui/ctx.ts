@@ -11,7 +11,7 @@ export const DEMO_PASSWORD = 'Demo-Passw0rd!';
 export type View =
   | 'overview' | 'po' | 'receiving' | 'quality' | 'stock'
   | 'employees' | 'attendance' | 'leave' | 'payroll'
-  | 'users' | 'roles' | 'audit' | 'signins' | 'account' | 'owner' | 'escalations' | 'reports' | 'barcodes' | 'materials' | 'mtypes' | 'vendors' | 'finished' | 'brands' | 'categories' | 'colours' | 'aimodels' | 'products' | 'planning' | 'work';
+  | 'users' | 'roles' | 'audit' | 'signins' | 'account' | 'owner' | 'escalations' | 'reports' | 'barcodes' | 'materials' | 'mtypes' | 'vendors' | 'rates' | 'approvals' | 'fgapprovals' | 'bomapprovals' | 'fgrateapprovals' | 'vendorapprovals' | 'purchaserateapprovals' | 'jobrateapprovals' | 'jobrates' | 'costing' | 'warehouses' | 'msl' | 'fabricsamples' | 'skubarcodes' | 'productsamples' | 'msltype' | 'mslfg' | 'storage' | 'vorders' | 'vmaterials' | 'vcourier' | 'vchat' | 'vinbox' | 'finished' | 'brands' | 'categories' | 'colours' | 'aimodels' | 'products' | 'planning' | 'work';
 
 export const K = { world: null as unknown as World, pool: null as unknown as LitePool };
 export const R = { render: async () => {}, scheduleRender: () => {} };
@@ -47,7 +47,7 @@ export function toast(msg: string, kind: 'ok' | 'bad' = 'ok', detail?: string) {
 }
 /** Run one business command as the signed-in person; refusals from the rules engine show as toasts. */
 export async function act<T = unknown>(label: string, fn: (c: Ctx) => Promise<T>): Promise<T | undefined> {
-  try { const r = await K.world.as(S.user, fn); toast(label); await R.render(); return r; }
+  try { const r = await K.world.as(S.user, fn); const p = r as { pending?: boolean; message?: string } | undefined; toast(p && typeof p === 'object' && p.pending ? p.message ?? 'Sent to the owner for approval' : label); await R.render(); return r; }
   catch (e) { const err = e as { code?: string; message?: string }; toast(err.message ?? 'Failed', 'bad', err.code); return undefined; }
 }
 
@@ -79,10 +79,12 @@ export const PEOPLE: Record<string, { name: string; role: string }> = {
   sup: { name: 'Ganesh Patil', role: 'Line supervisor' },
   emp: { name: 'Sunita Kamble', role: 'Machine operator (no system role)' },
   pln: { name: 'Sanjay Kulkarni', role: 'Production planner' },
+  sunrise: { name: 'S. Gowda', role: 'Vendor app · Sunrise Textiles' },
+  shakti: { name: 'R. Senthil', role: 'Vendor app · Shakti Dyeing (job work)' },
   own: { name: 'Business owner', role: 'Owner · sees everything, can override approvals' },
   admin: { name: 'System admin', role: 'Administrator (no business approvals)' },
 };
-export const ORDER = ['own', 'admin', 'hrm', 'hre', 'sup', 'emp', 'buy', 'com', 'sto', 'qci', 'qcm', 'inv', 'md', 'eng', 'pln', 'fc', 'aud'];
+export const ORDER = ['own', 'admin', 'sunrise', 'shakti', 'hrm', 'hre', 'sup', 'emp', 'buy', 'com', 'sto', 'qci', 'qcm', 'inv', 'md', 'eng', 'pln', 'fc', 'aud'];
 
 /** The demo clock: real time plus any hours the owner has fast-forwarded. */
 export const demoNow = () => new Date(Date.now() + S.skewHours * 3600000);

@@ -6,6 +6,7 @@ import { badRequest, conflict, invalidState, notFound, staleVersion } from '../c
 import { qAdd, qGt, qLt, qSub } from '../core/qty.js';
 import { postMovement } from './inventory.js';
 import { refreshPoStatus } from './po.js';
+import { byRoll, rollMetres } from './master-data.js';
 
 async function loadInspection(db: Db, id: string, expectedVersion?: number) {
   const q = (await db.query(
@@ -28,6 +29,7 @@ export async function startInspection(ctx: Ctx, i: { inspectionId: string }) {
 /** Sample size is recorded separately from the lot disposition quantity (blueprint W02 controls). */
 export async function submitInspection(ctx: Ctx, i: {
   inspectionId: string; expectedVersion: number; inspectedQty: string; recommendAccept: string; recommendReject: string; defects?: unknown[];
+  rollWidth?: string | number; rollGsm?: string | number;
 }) {
   const q = await loadInspection(ctx.db, i.inspectionId, i.expectedVersion);
   await assertCan(ctx.db, ctx.actor.id, 'qc.submit', { siteId: q.site_id });
@@ -35,12 +37,13 @@ export async function submitInspection(ctx: Ctx, i: {
   if (qLt(i.inspectedQty, '0') || qGt(i.inspectedQty, q.lot_qty)) throw badRequest('Inspected quantity must be between 0 and the lot quantity');
   if (qLt(i.recommendAccept, '0') || qLt(i.recommendReject, '0')) throw badRequest('Quantities cannot be negative');
   if (qGt(qAdd(i.recommendAccept, i.recommendReject), q.lot_qty)) throw badRequest('Accept + reject exceeds the received quantity');
+  const roll = await measureRoll(ctx.db, q, i);
   const r = await ctx.db.query(
     `UPDATE qc_inspection SET status='submitted', inspected_qty=$2, recommend_accept=$3, recommend_reject=$4, defects=$5, version=version+1
       WHERE id=$1 RETURNING id, status, version`,
     [q.id, i.inspectedQty, i.recommendAccept, i.recommendReject, JSON.stringify(i.defects ?? [])]);
-  await audit(ctx, { action: 'qc.submit', entityType: 'qc_inspection', entityId: q.id, after: i });
-  return r.rows[0];
+  await audit(ctx, { action: 'qc.submit', entityType: 'qc_inspection', entityId: q.id, after: { ...i, roll } });
+  return { ...r.rows[0], roll };
 }
 
 /**
@@ -92,9 +95,31 @@ export async function listInspections(db: Db, userId: string, f: { status?: stri
   const sites = await visibleSites(db, userId, 'qc.view');
   if (sites && !sites.length) return [];
   return (await db.query(
-    `SELECT q.id, q.status, q.version, q.site_id, l.label, COALESCE(rl.qty, q.source_qty) AS qty, COALESCE(rl.unit, q.source_unit) AS unit, q.accepted_qty, q.rejected_qty, i.code AS item_code
+    `SELECT q.id, q.status, q.version, q.site_id, l.label, l.attributes->'qc' AS roll, COALESCE(rl.item_id, q.source_item_id) AS item_id, COALESCE(rl.qty, q.source_qty) AS qty, COALESCE(rl.unit, q.source_unit) AS unit, q.accepted_qty, q.rejected_qty, i.code AS item_code
        FROM qc_inspection q LEFT JOIN receipt_line rl ON rl.id = q.receipt_line_id JOIN lot l ON l.id = q.lot_id JOIN item i ON i.id = COALESCE(rl.item_id, q.source_item_id)
       WHERE ($1::uuid[] IS NULL OR q.site_id = ANY($1::uuid[])) AND ($2::text IS NULL OR q.status = $2)
       ORDER BY q.created_at DESC LIMIT 200`, [sites, f.status ?? null])).rows;
 }
 
+
+/** What quality must measure on this roll: width and GSM when the material is kept in KG and shown in metres (or the other way). */
+export async function rollNeeds(db: Db, itemId: string) {
+  const t = (await db.query(`SELECT i.stock_unit, t.alt_unit, t.alt_factor FROM item i LEFT JOIN material_type t ON t.id=i.material_type_id WHERE i.id=$1`, [itemId])).rows[0];
+  return !!t && t.alt_factor == null && byRoll(t.stock_unit, t.alt_unit) ? { unit: t.stock_unit as string, alt: t.alt_unit as string } : null;
+}
+/** Record the roll's measured width and GSM on its lot and work out its metres per kg; required where the material needs it. */
+async function measureRoll(db: Db, q: Record<string, any>, i: { rollWidth?: string | number; rollGsm?: string | number }) {
+  const need = await rollNeeds(db, q.item_id);
+  const blank = (v: unknown) => v == null || String(v).trim() === '';
+  if (blank(i.rollWidth) && blank(i.rollGsm)) { if (need) throw badRequest('Measure the roll: enter its width (cm) and GSM'); return null; }
+  const w = Number(i.rollWidth), g = Number(i.rollGsm);
+  if (!(w >= 20 && w <= 400)) throw badRequest('Roll width: 20 to 400 cm');
+  if (!(g >= 30 && g <= 1000)) throw badRequest('Roll GSM: 30 to 1000');
+  const perKg = rollMetres(1, g, w)!;
+  const unit = need?.unit ?? q.unit;
+  const metres = unit === 'KG' ? rollMetres(Number(q.lot_qty), g, w) : unit === 'M' ? Number(q.lot_qty) : null;
+  const kg = unit === 'M' ? +(Number(q.lot_qty) / perKg).toFixed(3) : unit === 'KG' ? Number(q.lot_qty) : null;
+  const roll = { width_cm: w, gsm: g, metres_per_kg: perKg, metres, kg };
+  await db.query(`UPDATE lot SET attributes = attributes || $2::jsonb WHERE id=$1`, [q.lot_id, JSON.stringify({ qc: roll })]);
+  return roll;
+}

@@ -142,6 +142,58 @@ describe('packs (final box)', () => {
     expect(p.pieces).toBe(3);
     const list = await bom.listPacks(w.pool, w.actors.md.id);
     expect(list.find((x: { code: string }) => x.code === 'BRF-3PK').lines).toHaveLength(3);
+    expect(list.find((x: { code: string }) => x.code === 'BRF-3PK').ean).toMatch(/^\d{13}$/);   // a pack gets its barcode when it is made
     await rejects(w.as('md', (c) => bom.createPack(c, { code: 'BRF-3PK', name: 'again', skus: [{ skuId: a, qty: 1 }] })), 'already used');
+  });
+});
+
+describe('BOM by stage, with sub-contracting', () => {
+  it('puts each line in cutting, stitching or packing, and works out the input sent for job work', async () => {
+    const s = await w.as('md', (c) => bom.createStyle(c, { code: 'JW-01', name: 'Job work test', sizes: ['M'], colours: [{ code: 'BLK', name: 'Black' }] }));
+    await w.as('md', (c) => bom.createSkus(c, { styleId: s.id }));
+    const b = await w.as('md', (c) => bom.startBom(c, { styleId: s.id }));
+    await rejects(w.as('md', (c) => bom.saveBomLines(c, { bomId: b.id, expectedRev: b.rev, lines: [{ itemId: blackFab, qty: '0.25', jobWork: true }] })), 'which item is sent');
+    await rejects(w.as('md', (c) => bom.saveBomLines(c, { bomId: b.id, expectedRev: b.rev, lines: [{ itemId: blackFab, qty: '0.25', jobWork: true, jobInputItemId: whiteFab, jobLossPct: '95' }] })), 'shrinkage');
+    const saved = await w.as('md', (c) => bom.saveBomLines(c, { bomId: b.id, expectedRev: b.rev, lines: [{ itemId: blackFab, qty: '0.25', wastagePct: '0', jobWork: true, jobProcess: 'Dyeing', jobInputItemId: whiteFab, jobLossPct: '20' }] }));
+    const g = await bom.getBom(w.pool, uid('md'), b.id);
+    expect(g.lines[0]).toMatchObject({ stage: 'CUTTING', section: 'FABRIC', job_work: true, job_process: 'Dyeing', input_code: 'FAB-WHT' });
+    const k = (await w.pool.query(`SELECT id FROM sku WHERE style_id=$1`, [s.id])).rows[0].id;
+    const one = await bom.skuBom(w.pool, uid('md'), { bomId: b.id, skuId: k });
+    expect(one.lines[0].job).toMatchObject({ input_code: 'FAB-WHT', input_qty: 0.3125, loss_pct: 20 });   // 0.25 ÷ (1 − 20%)
+    const r = await bom.requirements(w.pool, uid('md'), { bomId: b.id, plan: [{ skuId: k, qty: 100 }] });
+    expect(r.rows.find((x) => x.code === 'FAB-BLK')).toMatchObject({ required: 25, buy_cost: 0 });   // comes back from job work, not bought
+    expect(r.rows.find((x) => x.code === 'FAB-WHT')).toMatchObject({ required: 31.25, for_job: ['FAB-BLK'] });
+    expect(saved.rev).toBeGreaterThan(b.rev);
+  });
+});
+
+describe('new or edited BOM, used only after approval', () => {
+  it('a blank new BOM or an edit (a copy) waits in BOM approvals; the old one stays in use until approved', async () => {
+    const s = await w.as('md', (c) => bom.createStyle(c, { code: 'AP-01', name: 'Approval test', sizes: ['M'], colours: [{ code: 'BLK', name: 'Black' }] }));
+    await w.as('md', (c) => bom.createSkus(c, { styleId: s.id }));
+    const v1 = await w.as('md', (c) => bom.startBom(c, { styleId: s.id, blank: true }));
+    const s1 = await w.as('md', (c) => bom.saveBomLines(c, { bomId: v1.id, expectedRev: v1.rev, lines: [{ itemId: blackFab, qty: '0.3' }] }));
+    const sub = await w.as('md', (c) => bom.submitBom(c, { bomId: v1.id, expectedRev: s1.rev }));
+    const list = await bom.bomApprovals(w.pool, uid('eng'));
+    expect(list.waiting.find((b) => b.id === v1.id)).toMatchObject({ code: 'AP-01', version: 1, active_version: null });
+    await w.as('eng', (c) => bom.approveBom(c, { bomId: v1.id, expectedRev: sub.rev }));
+    const v2 = await w.as('md', (c) => bom.startBom(c, { styleId: s.id }));      // edit = copy of v1
+    expect((await bom.getBom(w.pool, uid('md'), v2.id)).lines).toHaveLength(1);
+    expect((await w.pool.query(`SELECT version FROM bom WHERE style_id=$1 AND status='active'`, [s.id])).rows[0].version).toBe(1);
+    const blank = await w.as('md', (c) => bom.discardBom(c, { bomId: v2.id, expectedRev: v2.rev }).then(() => bom.startBom(c, { styleId: s.id, blank: true })));
+    expect((await bom.getBom(w.pool, uid('md'), blank.id)).lines).toHaveLength(0);
+  });
+});
+
+describe('taking a BOM back from approval', () => {
+  it('the maker takes a waiting version back to change it; others cannot', async () => {
+    const s = await w.as('md', (c) => bom.createStyle(c, { code: 'WD-01', name: 'Withdraw test', sizes: ['M'], colours: [{ code: 'BLK', name: 'Black' }] }));
+    await w.as('md', (c) => bom.createSkus(c, { styleId: s.id }));
+    const b = await w.as('md', (c) => bom.startBom(c, { styleId: s.id, blank: true }));
+    const sv = await w.as('md', (c) => bom.saveBomLines(c, { bomId: b.id, expectedRev: b.rev, lines: [{ itemId: blackFab, qty: '0.3' }] }));
+    const sub = await w.as('md', (c) => bom.submitBom(c, { bomId: b.id, expectedRev: sv.rev }));
+    await rejects(w.as('eng', (c) => bom.withdrawBom(c, { bomId: b.id, expectedRev: sub.rev })), 'Not permitted');
+    const back = await w.as('md', (c) => bom.withdrawBom(c, { bomId: b.id, expectedRev: sub.rev }));
+    expect(back.status).toBe('draft');
   });
 });

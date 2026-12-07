@@ -2,8 +2,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { freshWorld } from './helpers.js';
 import type { World } from '../src/seed/demo.js';
 import * as cat from '../src/domain/catalog.js';
+import * as life from '../src/domain/lifecycle.js';
 import * as bom from '../src/domain/bom.js';
 import * as plan from '../src/domain/planning.js';
+import { can } from '../src/core/permissions.js';
 import { seedMastersDemo } from '../src/seed/masters-demo.js';
 import { ARTICLES, BRANDS, CATEGORIES, COLOURS } from '../src/seed/catalog-demo.js';
 
@@ -61,7 +63,7 @@ describe('finished-goods articles (the CRM article master)', () => {
     expect(kl101.n_skus).toBe(3 * 2 * 4);                        // 3 colours × 2 cups × 4 sizes
     expect((await w.pool.query(`SELECT 1 FROM sku WHERE code='KL-101-BLK-B-32M' AND cup='B'`)).rowCount).toBe(1);
     expect(list.find((s) => s.code === 'KP-520')!.hsn_code).toBe('61099090'); // the article can change its category's HSN
-    expect(list.find((s) => s.code === 'KL-305')!.status).toBe('close');
+    expect(list.find((s) => s.code === 'KL-305')).toMatchObject({ status: 'active', stop_stage: 'PLANNING' }); // discontinued: production stopped
     expect(list.find((s) => s.code === 'MS-640')).toMatchObject({ status: 'disable', n_skus: 0 });
   });
   it('every SKU gets a piece barcode and a box barcode automatically; none repeat', async () => {
@@ -125,7 +127,7 @@ describe('finished-goods articles (the CRM article master)', () => {
     const e = await w.as('eng', (c) => bom.createStyle(c, { code: 'KL-161', name: 'Engineer tee', colours: ['BGE'], sizes: ['34/L'] }));
     expect(e.code).toBe('KL-161');
     await rejects(w.as('sto', (c) => bom.createStyle(c, { code: 'KL-162', name: 'Store tee', colours: ['WHT'], sizes: ['34/L'] })), 'article.edit');
-    await rejects(w.as('own', (c) => bom.startBom(c, { styleId: o.id })), 'bom.create');          // editing articles does not mean building BOMs
+    expect(await can(w.pool, uid('own'), 'bom.create', { anySite: true })).toBe(true);                // the owner also builds and approves BOMs
     expect((await bom.listStyles(w.pool, uid('sto'))).some((x) => x.code === 'KL-160')).toBe(true); // the storekeeper can still look
   });
   it('closed and disabled articles are not planned; a disabled one makes no SKUs', async () => {
@@ -135,9 +137,10 @@ describe('finished-goods articles (the CRM article master)', () => {
     expect((await plan.computePlan(w.pool, uid('pln'))).skus.some((k) => k.code === 'BRF-01-BLK-M')).toBe(true);
     const v = await ver('product_style', brf);
     await rejects(w.as('md', (c) => bom.updateStyle(c, { styleId: brf, expectedVersion: v, status: 'gone' as never })), 'Status');
-    await w.as('md', (c) => bom.updateStyle(c, { styleId: brf, expectedVersion: v, status: 'close' }));
+    await w.as('md', (c) => life.stopProduction(c, { styleId: brf, stage: 'PLANNING', reason: 'Range ends' }));
     expect((await plan.computePlan(w.pool, uid('pln'))).skus.some((k) => k.code === 'BRF-01-BLK-M')).toBe(false);
-    await w.as('md', (c) => bom.updateStyle(c, { styleId: brf, expectedVersion: v + 1, status: 'active' }));
+    await w.as('md', (c) => life.resumeProduction(c, { styleId: brf }));
+    expect((await plan.computePlan(w.pool, uid('pln'))).skus.some((k) => k.code === 'BRF-01-BLK-M')).toBe(true);
     const ms = await idOf('product_style', 'MS-640');
     await rejects(w.as('md', (c) => bom.createSkus(c, { styleId: ms })), 'disabled');
   });

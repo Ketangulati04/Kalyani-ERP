@@ -16,7 +16,7 @@ export async function workView(): Promise<Raw> {
     if (!(await can(db, uid(), 'production.view', ANY))) return null;
     const orders = (await prod.listWorkOrders(db, uid())) as unknown as WO[];
     const lots = (await prod.freeFabricLots(db, uid())) as { id: string; label: string; code: string; name: string; unit: string; free: number; attributes: Record<string, unknown> }[];
-    const vendors = (await db.query(`SELECT id, code, name FROM partner WHERE is_vendor AND status='active' ORDER BY name`)).rows as { id: string; code: string; name: string }[];
+    const vendors = (await db.query(`SELECT id, code, name FROM partner WHERE is_subcontractor AND status='active' ORDER BY name`)).rows as { id: string; code: string; name: string }[];
     const fabrics = (await db.query(`SELECT id, code, name FROM item WHERE kind='FABRIC' AND status='active' ORDER BY code`)).rows as { id: string; code: string; name: string }[];
     const styles = (await db.query(`SELECT s.id, s.code, s.name FROM product_style s WHERE EXISTS (SELECT 1 FROM bom b WHERE b.style_id=s.id AND b.status='active') ORDER BY s.code`)).rows as { id: string; code: string; name: string }[];
     const styleId = st.style || styles[0]?.id || '';

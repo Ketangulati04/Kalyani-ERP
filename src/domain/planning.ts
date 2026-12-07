@@ -11,6 +11,7 @@ import { nextNumber } from '../core/numbering.js';
 import { badRequest, invalidState, notFound, staleVersion } from '../core/errors.js';
 import { applies, lineQty } from './bom.js';
 import * as po from './po.js';
+import { itemUnits, toPacks } from './master-data.js';
 
 import { createCutOrder } from './production.js';
 const ANY = { anySite: true } as const;
@@ -57,19 +58,32 @@ export async function computePlan(db: Db, userId: string) {
   const skuRows = (await db.query(
     `SELECT k.id AS sku_id, k.code, k.size, k.colour_code, k.cup, k.style_id, s.code AS style, s.cutting_yield_pct::float AS yield, i.id AS item_id, b.version AS bom_version
        FROM sku k JOIN product_style s ON s.id=k.style_id JOIN item i ON i.id=k.item_id JOIN bom b ON b.style_id=s.id AND b.status='active'
-      WHERE s.status = 'active' ORDER BY k.code`)).rows; // closed and disabled articles are not planned or made
+      WHERE s.status = 'active' AND s.stop_stage IS NULL AND k.stop_stage IS NULL AND k.closed_at IS NULL ORDER BY k.code`)).rows; // inactive articles, stopped production and closed colours are not planned or made
   const bomLines = (await db.query(`SELECT l.*, b.style_id FROM bom_line l JOIN bom b ON b.id=l.bom_id WHERE b.status='active'`)).rows;
   const byStyle = new Map<string, typeof bomLines>(); for (const l of bomLines) byStyle.set(l.style_id, [...(byStyle.get(l.style_id) ?? []), l]);
   const need = new Map<string, number[]>(); const addNeed = (id: string, m: number, q: number) => { const a = need.get(id) ?? Array(months.length).fill(0); a[m] += q; need.set(id, a); };
 
+  // Combos are packed from colour SKUs: what a combo sells, its colour SKUs have to be made for (pieces per combo × combos),
+  // and combos already in stock hold those pieces. Combos themselves are never cut, so they are not planned on their own.
+  const comboAvg = new Map<string, number>(), comboHand = new Map<string, number>();
+  for (const r of (await db.query(
+    `SELECT k.item_id AS combo_item, ck.item_id AS child_item, cl.qty FROM sku k JOIN product_style s ON s.id=k.style_id AND s.combo_of IS NOT NULL AND s.status='active'
+       JOIN combo_line cl ON cl.style_id=s.id JOIN sku ck ON ck.style_id=s.combo_of AND ck.colour_code=cl.colour_code AND ck.cup=k.cup AND ck.size=k.size`)).rows) {
+    const cip = ips.get(r.combo_item) ?? {};
+    const cavg = cip.monthly_demand != null ? n(cip.monthly_demand) : (salesAvg.get(r.combo_item) ?? 0);
+    comboAvg.set(r.child_item, (comboAvg.get(r.child_item) ?? 0) + cavg * r.qty);
+    comboHand.set(r.child_item, (comboHand.get(r.child_item) ?? 0) + (onHand.get(r.combo_item) ?? 0) * r.qty);
+  }
+
   const skus = skuRows.map((k) => {
     const ip = ips.get(k.item_id) ?? {};
-    const avg = ip.monthly_demand != null ? n(ip.monthly_demand) : (salesAvg.get(k.item_id) ?? 0);
+    const own = ip.monthly_demand != null ? n(ip.monthly_demand) : (salesAvg.get(k.item_id) ?? 0);
+    const fromCombos = comboAvg.get(k.item_id) ?? 0; const avg = own + fromCombos;
     const cover = (ip.cover_days as number | null) ?? set.cover_days;
     const min = r4(Math.max(n(ip.manual_min), (avg * cover) / 30));
-    let open = onHand.get(k.item_id) ?? 0; const hand = open;
+    let open = (onHand.get(k.item_id) ?? 0) + (comboHand.get(k.item_id) ?? 0); const hand = open;
     const rows: PlanRow[] = months.map((m, mi) => {
-      const demand = demandOverride.get(`${k.item_id}|${m}`) ?? Math.max(avg, orderDemand.get(`${k.item_id}|${m}`) ?? 0);
+      const demand = (demandOverride.get(`${k.item_id}|${m}`) ?? Math.max(own, orderDemand.get(`${k.item_id}|${m}`) ?? 0)) + fromCombos;
       const production = Math.ceil(Math.max(0, demand + min - open) - 1e-9);
       const closing = open + production - demand;
       const row = { month: m, demand: r4(demand), opening: r4(open), production, closing: r4(closing) }; open = closing;
@@ -79,7 +93,7 @@ export async function computePlan(db: Db, userId: string) {
       return row;
     });
     const idle = avg === 0 && min === 0 && !rows.some((r) => r.demand > 0);
-    return { sku_id: k.sku_id as string, style_id: k.style_id as string, item_id: k.item_id as string, code: k.code as string, style: k.style as string, size: k.size as string, colour: k.colour_code as string, bom_version: k.bom_version as number, on_hand: r4(hand), avg_demand: r4(avg), cover_days: cover, min, manual_min: ip.manual_min != null ? n(ip.manual_min) : null, monthly_demand: ip.monthly_demand != null ? n(ip.monthly_demand) : null, idle, rows, pieces: rows.reduce((a, r) => a + r.production, 0) };
+    return { sku_id: k.sku_id as string, style_id: k.style_id as string, item_id: k.item_id as string, code: k.code as string, style: k.style as string, size: k.size as string, colour: k.colour_code as string, bom_version: k.bom_version as number, on_hand: r4(hand), avg_demand: r4(avg), from_combos: r4(fromCombos), cover_days: cover, min, manual_min: ip.manual_min != null ? n(ip.manual_min) : null, monthly_demand: ip.monthly_demand != null ? n(ip.monthly_demand) : null, idle, rows, pieces: rows.reduce((a, r) => a + r.production, 0) };
   });
 
   // ── supply already on the way: open purchase orders and open purchase requests ──
@@ -98,10 +112,12 @@ export async function computePlan(db: Db, userId: string) {
   const ids = new Set<string>([...need.keys(), ...[...need.keys()].map(greyOf).filter(Boolean) as string[]]);
   const info = await itemInfo([...ids]);
   const rates = new Map<string, { partner_id: string; vendor: string; rate: number }>((await db.query(
-    `SELECT DISTINCT ON (r.item_id) r.item_id, r.partner_id, p.name AS vendor, r.rate::float AS rate FROM rate r JOIN partner p ON p.id=r.partner_id
-      WHERE r.status IN ('approved','superseded') AND r.effective_from <= CURRENT_DATE AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE) AND p.status='active' ORDER BY r.item_id, r.rate`)).rows.map((r) => [r.item_id, r]));
+    `SELECT DISTINCT ON (x.id) x.id AS item_id, r.partner_id, p.name AS vendor, r.rate::float AS rate FROM item x JOIN rate r ON r.item_id IN (x.id, x.parent_id) JOIN partner p ON p.id=r.partner_id
+      WHERE r.kind='purchase' AND r.status IN ('approved','superseded') AND r.effective_from <= CURRENT_DATE AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE) AND p.status='active'
+      ORDER BY x.id, (r.item_id = x.id) DESC, r.rate`)).rows.map((r) => [r.item_id, r]));
   const vendorNames = new Map<string, string>((await db.query(`SELECT id, name FROM partner WHERE is_vendor`)).rows.map((r) => [r.id, r.name]));
 
+  const packSteps = new Map<string, number | null>(); // stock units in one purchase pack, for buying whole packs
   const materials: Array<{ item_id: string; code: string; name: string; unit: string; kind: string; make: boolean; grey_item_id: string | null; finish_loss_pct: number; on_hand: number; on_order: number; avg_use: number; min: number; manual_min: number | null; cover_days: number; lead_days: number; vendor_id: string | null; vendor: string | null; rate: number | null; rows: MatRow[]; buy_total: number }> = [];
   const buys: BuyLine[] = [];
   const done = new Set<string>();
@@ -109,6 +125,7 @@ export async function computePlan(db: Db, userId: string) {
   for (const id of order) {
     if (done.has(id)) continue; done.add(id);
     const it = info.get(id); if (!it) continue;
+    if (!packSteps.has(id)) packSteps.set(id, (await itemUnits(db, [id])).get(id)?.step ?? null);
     const ip = ips.get(id) ?? {}; const nd = need.get(id) ?? Array(months.length).fill(0);
     const cover = (ip.cover_days as number | null) ?? set.cover_days; const lead = (ip.lead_days as number | null) ?? set.lead_days;
     const avgUse = nd.reduce((a: number, b: number) => a + b, 0) / months.length;
@@ -120,7 +137,7 @@ export async function computePlan(db: Db, userId: string) {
     let buyTotal = 0;
     const rows: MatRow[] = months.map((m, mi) => {
       const receipts = arr[mi]; const have = open + receipts;
-      const buy = Math.max(0, r4(min + nd[mi] - have));
+      const buy = r4(toPacks(Math.max(0, r4(min + nd[mi] - have)), grey ? null : (packSteps.get(id) ?? null))); // bought in whole packs
       const closing = have + buy - nd[mi];
       const row = { month: m, need: r4(nd[mi]), opening: r4(open), receipts: r4(receipts), buy, closing: r4(closing) }; open = closing; buyTotal += buy;
       if (buy > 0) {

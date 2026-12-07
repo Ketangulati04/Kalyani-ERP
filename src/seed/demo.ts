@@ -4,14 +4,23 @@ import { migrate } from '../migrate.js';
 import { hashPassword } from '../core/auth.js';
 import { runCommand, type Actor, type Ctx } from '../core/command.js';
 import { seedRbac } from './rbac.js';
+import { setOwnerApproval } from '../core/governance.js';
 import * as admin from '../domain/admin.js';
 import * as masters from '../domain/masters.js';
 import { seedHrBase, seedHrRecent } from './hr-demo.js';
 import { seedOwnerBase, seedOwnerFloor } from './owner-demo.js';
 import { seedMastersDemo } from './masters-demo.js';
 import { seedCatalog } from './catalog-demo.js';
+import { seedComboDemo } from './combo-demo.js';
+import { seedLevelsDemo } from './levels-demo.js';
+import { seedVendorDemo } from './vendor-demo.js';
+import { seedVendorProfiles } from './vendor-profile-demo.js';
+import { seedSamplingDemo, seedBomWaiting, seedCostingDemo } from './sampling-demo.js';
+import { seedWarehouseDemo, seedKnitRolls, seedMoreLevels } from './warehouse-demo.js';
 import { seedPlanningDemo } from './planning-demo.js';
 import { seedAiDemo } from './ai-demo.js';
+import { seedFgSales } from './sales-demo.js';
+import { seedJobRates } from './job-rates-demo.js';
 
 export interface World {
   pool: Pool;
@@ -38,6 +47,7 @@ export async function bootstrapAdmin(pool: Pool, username: string, password: str
 export async function buildWorld(pool: Pool, password = 'Demo-Passw0rd!', opts: { recent?: boolean; owner?: boolean; masters?: boolean } = {}): Promise<World> {
   await migrate(pool);
   await seedRbac(pool);
+  await setOwnerApproval(pool, false); // the demo company is built first; owner approval of masters applies from then on
   const actors: Record<string, Actor> = {};
   actors.admin = await bootstrapAdmin(pool, 'admin', password);
 
@@ -105,6 +115,7 @@ export async function buildWorld(pool: Pool, password = 'Demo-Passw0rd!', opts: 
   await seedOwnerBase(world);
   if (opts.recent !== false) await seedHrRecent(world);
   if (opts.owner) await seedOwnerFloor(world);
-  if (opts.masters) { await seedMastersDemo(world); await seedPlanningDemo(world); await seedAiDemo(world); }
+  if (opts.masters) { await seedMastersDemo(world); await seedPlanningDemo(world); await seedComboDemo(world); await seedLevelsDemo(world); await seedVendorDemo(world, password); await seedVendorProfiles(world); await seedSamplingDemo(world); await seedBomWaiting(world); await seedCostingDemo(world); await seedWarehouseDemo(world); await seedKnitRolls(world); await seedMoreLevels(world); await seedFgSales(world); await seedJobRates(world); await seedAiDemo(world); }
+  await setOwnerApproval(pool, true);
   return world;
 }

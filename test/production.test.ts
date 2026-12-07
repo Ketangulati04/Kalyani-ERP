@@ -7,6 +7,7 @@ import * as rcv from '../src/domain/receipt.js';
 import * as qc from '../src/domain/qc.js';
 import * as prod from '../src/domain/production.js';
 import { availability } from '../src/domain/inventory.js';
+import * as md from '../src/domain/master-data.js';
 import { seedMastersDemo } from '../src/seed/masters-demo.js';
 
 let w: World; let grey: string; let rib: string; let styleId: string; const sku: Record<string, string> = {};
@@ -84,7 +85,8 @@ describe('cutting: issue by BOM, yield below plan, QC, shortfall re-planned', ()
     for (const n of await prod.cutNeeds(w.pool, wo.id)) {
       const have = n.itemId === rib ? 0 : 0; void have;
       if (n.itemId === rib) continue;
-      await accepted(n.itemId, String(Math.ceil(n.qty) + 5));
+      const step = (await md.itemUnits(w.pool, [n.itemId])).get(n.itemId)?.step ?? null; // some materials are bought in whole packs
+      await accepted(n.itemId, String(+md.toPacks(Math.ceil(n.qty) + 5, step).toFixed(4)));
     }
     const bk = (await w.pool.query(`SELECT l.id FROM lot l WHERE l.item_id=$1 AND l.attributes->>'colour'='BLK' AND l.parent_lot_id IS NOT NULL`, [rib])).rows;
     expect(bk.length).toBeGreaterThanOrEqual(2);

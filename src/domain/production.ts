@@ -12,6 +12,7 @@ import { badRequest, conflict, invalidState, notFound, staleVersion } from '../c
 import { qAdd, qGt, qLt, qSub, toScaled, fromScaled } from '../core/qty.js';
 import { availability, postMovement, type Leg } from './inventory.js';
 import { applies, lineQty } from './bom.js';
+import { assertCanProduce } from './lifecycle.js';
 
 const PAD = (s: string) => s.replace(/\.?0+$/, '') || '0';
 const q4 = (n: number) => n.toFixed(4);
@@ -55,7 +56,7 @@ export async function createFinishOrder(ctx: Ctx, i: { lotId: string; qty: strin
   if (out.kind !== 'FABRIC' || out.status !== 'active') throw badRequest('The finished fabric must be an approved fabric');
   if (out.id === lot.item_id) throw badRequest('The finished fabric must be a different item from the grey fabric');
   if (out.stock_unit !== lot.stock_unit) throw badRequest(`Grey fabric is counted in ${lot.stock_unit} but the finished fabric in ${out.stock_unit}`);
-  if (i.processorId && !(await ctx.db.query(`SELECT 1 FROM partner WHERE id=$1 AND is_vendor AND status='active'`, [i.processorId])).rowCount) throw badRequest('Pick an approved vendor for the job work, or leave it empty for your own unit');
+  if (i.processorId && !(await ctx.db.query(`SELECT 1 FROM partner WHERE id=$1 AND is_subcontractor AND status='active'`, [i.processorId])).rowCount) throw badRequest('Pick an approved sub-contracting vendor for the job work, or leave it empty for your own unit');
   const a = await availability(ctx.db, lot.id);
   const others = (await ctx.db.query(`SELECT COALESCE(sum(l.planned_qty),0)::text AS q FROM work_order_line l JOIN work_order w ON w.id=l.wo_id WHERE l.lot_id=$1 AND l.role='input' AND w.status='draft'`, [lot.id])).rows[0].q;
   if (qGt(i.qty, qSub(a.available, others))) throw conflict('INSUFFICIENT_AVAILABLE', `Only ${qSub(a.available, others)} ${lot.stock_unit} of this roll is free (not reserved or promised to another finishing order)`, { available: qSub(a.available, others) });
@@ -153,6 +154,7 @@ export async function createCutOrder(ctx: Ctx, i: { siteId: string; styleId: str
     if (seen.has(l.skuId)) throw badRequest('A SKU is listed twice'); seen.add(l.skuId);
     if (!(await ctx.db.query('SELECT 1 FROM sku WHERE id=$1 AND style_id=$2', [l.skuId, style.id])).rowCount) throw badRequest('A SKU does not belong to this style');
   }
+  await assertCanProduce(ctx.db, lines.map((l) => l.skuId), 'CUTTING', true);
   const number = await nextNumber(ctx, i.siteId, 'WO');
   const wo = (await ctx.db.query(`INSERT INTO work_order(site_id, number, kind, style_id, notes, created_by) VALUES ($1,$2,'cut',$3,$4,$5) RETURNING *`, [i.siteId, number, style.id, i.notes?.trim() || null, ctx.actor.id])).rows[0];
   for (const [n, l] of lines.entries()) {
@@ -194,6 +196,7 @@ export async function issueCut(ctx: Ctx, i: { woId: string; expectedVersion: num
   await assertCan(ctx.db, ctx.actor.id, 'production.issue', { siteId: w.site_id });
   if (w.kind !== 'cut') throw invalidState('This is not a cutting order');
   if (w.status !== 'draft') throw invalidState(`This order is ${w.status}`);
+  await assertCanProduce(ctx.db, (await ctx.db.query(`SELECT sku_id FROM work_order_line WHERE wo_id=$1 AND role='sku'`, [w.id])).rows.map((r) => r.sku_id as string), 'CUTTING');
   const needs = await cutNeeds(ctx.db, w.id);
   const legs: Leg[] = []; const used: { lot: string; item: string; qty: string; colour: string | null }[] = []; const short: string[] = [];
   const taken = new Map<string, string>();

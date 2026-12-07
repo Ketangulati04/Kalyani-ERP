@@ -23,6 +23,16 @@ import * as B from './views-barcode.js';
 import * as PF from './po-form.js';
 import * as MX from './views-masters.js';
 import * as CT from './views-catalog.js';
+import * as RT from './views-rates.js';
+import * as JR from './views-jobrates.js';
+import * as AP from './views-approvals.js';
+import * as WH from './views-warehouses.js';
+import * as SM from './views-stock.js';
+import * as SP from './views-sampling.js';
+import * as SB from './views-skubc.js';
+import * as CS from './views-costing.js';
+import * as VPD from '../src/domain/vendor-portal.js';
+import * as VP from './views-vendor.js';
 import * as BM from './views-bom.js';
 import * as BK from './views-bulk.js';
 import * as PN from './views-plan.js';
@@ -34,22 +44,46 @@ import * as P0 from '../src/domain/reports.js';
 declare const __BUILD_ID__: string;
 
 type Item = { id: View; label: string; hint: string };
-const GROUPS: { title: string; key: 'control' | 'reports' | 'masters' | 'products' | 'planning' | 'work' | 'ops' | 'people' | 'admin'; items: Item[] }[] = [
+const GROUPS: { title: string; key: 'vendor' | 'approve' | 'stock' | 'sampling' | 'control' | 'reports' | 'masters' | 'products' | 'planning' | 'work' | 'ops' | 'people' | 'admin'; items: Item[] }[] = [
+  { title: 'Vendor app', key: 'vendor', items: [
+    { id: 'vorders', label: 'Orders', hint: 'Accept, delivery dates, updates' },
+    { id: 'vmaterials', label: 'Materials and prices', hint: 'Current prices, ask for a change' },
+    { id: 'vcourier', label: 'Courier', hint: 'Lab dips and samples sent' },
+    { id: 'vchat', label: 'Messages', hint: 'Talk to Kalyani, assistant' } ] },
   { title: 'Control', key: 'control', items: [
     { id: 'owner', label: 'Owner desk', hint: 'Every process on one page' },
     { id: 'escalations', label: 'Urgent approvals', hint: 'Escalate and follow' } ] },
+  { title: 'Approvals', key: 'approve', items: [
+    { id: 'fgapprovals', label: 'FG master', hint: 'Finished goods master changes' },
+    { id: 'bomapprovals', label: 'BOM approvals', hint: 'New and edited BOMs' },
+    { id: 'fgrateapprovals', label: 'FG rate approval', hint: 'WSP and MRP changes' },
+    { id: 'purchaserateapprovals', label: 'Purchase rate approval', hint: 'Vendor material prices' },
+    { id: 'jobrateapprovals', label: 'Sub-contracting rate approval', hint: 'Stitching, dyeing rates' },
+    { id: 'vendorapprovals', label: 'Vendor approval', hint: 'New vendors and vendor changes' },
+    { id: 'approvals', label: 'Other masters', hint: 'Materials, warehouses' } ] },
+  { title: 'Stock management', key: 'stock', items: [
+    { id: 'mslfg', label: 'Finished goods MSL', hint: 'Minimum stock of each article and SKU' },
+    { id: 'msl', label: 'Material MSL', hint: 'Minimum stock of each material and its colours' },
+    { id: 'storage', label: 'Warehouse management', hint: 'Rows, racks, shelves and what is on them' } ] },
+  { title: 'Sampling', key: 'sampling', items: [
+    { id: 'fabricsamples', label: 'Fabric and trim samples', hint: 'New materials from vendors' },
+    { id: 'productsamples', label: 'New product samples', hint: 'Garments being developed' } ] },
   { title: 'Reports', key: 'reports', items: [
     { id: 'reports', label: 'Reports', hint: 'Figures and exports' } ] },
   { title: 'Masters', key: 'masters', items: [
+    { id: 'warehouses', label: 'Warehouses', hint: 'Rows, racks and shelves' },
+    { id: 'costing', label: 'Costing', hint: 'BOM cost, expenses and margins' },
     { id: 'vendors', label: 'Vendors', hint: 'Who you buy from' },
+    { id: 'rates', label: 'Purchase rates', hint: 'Material and finished goods prices' },
+    { id: 'jobrates', label: 'Sub-contracting rates', hint: 'Stitching, dyeing, other processes' },
     { id: 'finished', label: 'Finished goods', hint: 'Articles: colours, sizes, prices, barcodes' },
     { id: 'brands', label: 'Brands', hint: 'Kalyani, Maashie and others' },
     { id: 'categories', label: 'Categories', hint: 'Bra, brief, vest… with HSN' },
     { id: 'colours', label: 'Colours', hint: 'Colour codes for articles' },
-    { id: 'materials', label: 'Materials', hint: 'Everything bought or made for production' },
-    { id: 'mtypes', label: 'Material types', hint: 'What each kind must record, units' } ] },
+    { id: 'materials', label: 'Materials and types', hint: 'Everything bought or made for production' } ] },
   { title: 'Products', key: 'products', items: [
-    { id: 'products', label: 'BOM & packs', hint: 'What each piece is made of, final boxes' } ] },
+    { id: 'products', label: 'BOM & packs', hint: 'What each piece is made of, final boxes' },
+    { id: 'skubarcodes', label: 'SKU and barcodes', hint: 'Piece, box and pack barcodes' } ] },
   { title: 'Planning', key: 'planning', items: [
     { id: 'planning', label: 'Production plan', hint: 'Six months ahead, minimum stock, purchase requests' } ] },
   { title: 'Production', key: 'work', items: [
@@ -59,7 +93,8 @@ const GROUPS: { title: string; key: 'control' | 'reports' | 'masters' | 'product
     { id: 'receiving', label: 'Receiving', hint: 'Material arriving at the gate' },
     { id: 'quality', label: 'Quality', hint: 'Inspect and release' },
     { id: 'stock', label: 'Stock', hint: 'Rolls, reservations, adjustments' },
-    { id: 'barcodes', label: 'Scan & labels', hint: 'Print barcodes, scan, move forward' } ] },
+    { id: 'barcodes', label: 'Scan & labels', hint: 'Print barcodes, scan, move forward' },
+    { id: 'vinbox', label: 'Vendor inbox', hint: 'Messages, order updates, samples' } ] },
   { title: 'People', key: 'people', items: [
     { id: 'employees', label: 'Employees', hint: 'Register, reporting lines' },
     { id: 'attendance', label: 'Attendance', hint: 'Daily marks, shifts, overtime' },
@@ -74,7 +109,7 @@ const GROUPS: { title: string; key: 'control' | 'reports' | 'masters' | 'product
 ];
 const ALL_VIEWS: View[] = ['overview', 'account', ...GROUPS.flatMap((g) => g.items.map((i) => i.id))];
 
-let vis = { ops: true, users: false, audit: false, owner: false, esc: false, rep: false, masters: false, ai: false, mat: false, ven: false, prod: false, plan: false, work: false };
+let vis = { vendor: false, vinbox: false, sample: false, cost: false, ops: true, users: false, audit: false, owner: false, esc: false, rep: false, masters: false, ai: false, mat: false, ven: false, prod: false, plan: false, work: false };
 const rollBar = (r: { held: string; accepted: string; rejected: string; reserved: string; available: string }) => {
   const held = Number(r.held), rej = Number(r.rejected), res = Number(r.reserved), av = Math.max(Number(r.available), 0);
   const tot = held + rej + res + av || 1;
@@ -92,7 +127,7 @@ async function poView(): Promise<Raw> {
     const sel = S.poId ? await po.getPO(db, uid(), S.poId).catch(() => null) : null;
     const rcpt = sel ? (await db.query(`SELECT r.number, r.challan_no, r.received_at FROM receipt r WHERE r.po_id=$1 ORDER BY r.received_at`, [sel.id])).rows : [];
     const names = Object.fromEntries((await db.query('SELECT id, username FROM app_user')).rows.map((r) => [r.id, r.username]));
-    const items = (await db.query(`SELECT id, code, name, stock_unit FROM item WHERE status='active' ORDER BY code`)).rows;
+    const items = (await db.query(PF.ITEMS_SQL)).rows;
     const vendors = (await db.query(`SELECT id, code, name FROM partner WHERE status='active' AND is_vendor ORDER BY code`)).rows;
     const itemCodes = Object.fromEntries((await db.query('SELECT id, code FROM item')).rows.map((r) => [r.id, r.code]));
     const fromPr = sel ? ((await db.query('SELECT number FROM purchase_request WHERE po_id=$1', [sel.id])).rows[0]?.number as string | undefined) : undefined;
@@ -173,19 +208,24 @@ async function qualityView(): Promise<Raw> {
   const pend = d.filter((i) => !['accepted', 'rejected'].includes(i.status));
   const panel = !sel ? html`<p class="empty">Select an inspection to act on it.</p>` : await (async () => {
     const full = (await read((db) => db.query('SELECT * FROM qc_inspection WHERE id=$1', [sel.id]))).rows[0];
+    const need = await read((db) => qc.rollNeeds(db, sel.item_id));
     const held = qSub(sel.qty, qAdd(sel.accepted_qty, sel.rejected_qty));
+    const u = String(sel.unit ?? 'M').toLowerCase(); const roll = sel.roll as null | { width_cm: number; gsm: number; metres: number | null; metres_per_kg: number; kg: number | null };
     return html`
       <div class="dh"><h2 class="mono">${sel.label}</h2>${chip(sel.status)}</div>
-      ${kv('Item', sel.item_code)}${kv('Received', `${qty(sel.qty)} m`)}${kv('Still on hold', `${qty(held)} m`)}${kv('Released', `${qty(sel.accepted_qty)} m`)}${kv('Rejected', `${qty(sel.rejected_qty)} m`)}
+      ${kv('Item', sel.item_code)}${kv('Received', `${qty(sel.qty)} ${u}`)}${kv('Still on hold', `${qty(held)} ${u}`)}${kv('Released', `${qty(sel.accepted_qty)} ${u}`)}${kv('Rejected', `${qty(sel.rejected_qty)} ${u}`)}
+      ${roll ? html`${kv('Measured width', `${roll.width_cm} cm`)}${kv('Measured GSM', String(roll.gsm))}${kv(need?.unit === 'KG' ? 'Length (worked out)' : 'Weight (worked out)', need?.unit === 'KG' || u === 'kg' ? `${qty(String(roll.metres))} m · ${roll.metres_per_kg} m per kg` : `${qty(String(roll.kg))} kg`)}` : need ? html`<p class="note">Kept in ${need.unit}, shown in ${need.alt}: measure this roll's width and GSM to work out its ${need.alt === 'M' ? 'metres' : 'weight'}.</p>` : ''}
       ${sel.status === 'pending' ? html`<button class="primary" data-act="qc-start">Start inspection</button>` : ''}
       ${sel.status === 'inspecting' ? html`<form class="form" data-form="qc-submit"><h3>Record result</h3>
-        <label>Sample inspected (m)<input id="q-sample" inputmode="decimal" value="20" /></label>
-        <label>Recommend accept (m)<input id="q-ra" inputmode="decimal" value="${qty(held).replace(/,/g, '')}" /></label>
-        <label>Recommend reject (m)<input id="q-rr" inputmode="decimal" value="0" /></label>
+        ${need ? html`<div class="grid2"><label>Roll width (cm)<input id="q-width" inputmode="decimal" required placeholder="e.g. 178" /></label><label>GSM<input id="q-gsm" inputmode="decimal" required placeholder="e.g. 205" /></label></div>
+          <p class="note" id="q-metres" data-qty="${sel.qty}" data-unit="${need.unit}">Metres = weight in kg × 1000 ÷ (GSM × width in metres)</p>` : ''}
+        <label>Sample inspected (${u})<input id="q-sample" inputmode="decimal" value="${u === 'kg' ? '2' : '20'}" /></label>
+        <label>Recommend accept (${u})<input id="q-ra" inputmode="decimal" value="${qty(held).replace(/,/g, '')}" /></label>
+        <label>Recommend reject (${u})<input id="q-rr" inputmode="decimal" value="0" /></label>
         <p class="note">An inspector recommends. Only quality authority can release.</p><button class="primary" type="submit">Submit recommendation</button></form>` : ''}
       ${['submitted', 'held', 'partial'].includes(sel.status) ? html`<form class="form" data-form="qc-disp"><h3>Disposition</h3>
-        <label>Release as usable (m)<input id="d-acc" inputmode="decimal" value="${qty(full.recommend_accept ?? held).replace(/,/g, '')}" /></label>
-        <label>Reject (m)<input id="d-rej" inputmode="decimal" value="${qty(full.recommend_reject ?? '0').replace(/,/g, '')}" /></label>
+        <label>Release as usable (${u})<input id="d-acc" inputmode="decimal" value="${qty(full.recommend_accept ?? held).replace(/,/g, '')}" /></label>
+        <label>Reject (${u})<input id="d-rej" inputmode="decimal" value="${qty(full.recommend_reject ?? '0').replace(/,/g, '')}" /></label>
         <p class="note">Released + rejected can never exceed what is still on hold.</p><button class="primary" type="submit">Record disposition</button></form>` : ''}
       ${['accepted', 'rejected'].includes(sel.status) ? html`<p class="note">Closed. A later reinspection would create a new linked result and never erase this one.</p>` : ''}`;
   })();
@@ -193,8 +233,8 @@ async function qualityView(): Promise<Raw> {
   ${head('Quality', 'Inspectors recommend, quality managers decide. Held stock cannot be allocated.')}
   <section class="split">
     <div class="card flush"><div class="tablewrap"><table>
-      <thead><tr><th>Roll</th><th>Item</th><th class="r">Metres</th><th>Status</th></tr></thead>
-      <tbody>${d.length ? [...pend, ...d.filter((i) => !pend.includes(i))].map((i) => html`<tr class="pick ${i.id === S.inspId ? 'on' : ''}" data-pick-qc="${i.id}" tabindex="0"><td class="mono">${i.label}</td><td class="mono">${i.item_code}</td><td class="r num">${qty(i.qty)}</td><td>${chip(i.status)}</td></tr>`) : html`<tr><td colspan="4" class="empty">Nothing to inspect yet. Post a receipt first.</td></tr>`}</tbody>
+      <thead><tr><th>Roll</th><th>Item</th><th class="r">Quantity</th><th>Status</th></tr></thead>
+      <tbody>${d.length ? [...pend, ...d.filter((i) => !pend.includes(i))].map((i) => html`<tr class="pick ${i.id === S.inspId ? 'on' : ''}" data-pick-qc="${i.id}" tabindex="0"><td class="mono">${i.label}</td><td class="mono">${i.item_code}</td><td class="r num">${qty(i.qty)} ${String(i.unit).toLowerCase()}${i.roll?.metres && i.unit === 'KG' ? html`<br><small>${qty(String(i.roll.metres))} m</small>` : ''}</td><td>${chip(i.status)}</td></tr>`) : html`<tr><td colspan="4" class="empty">Nothing to inspect yet. Post a receipt first.</td></tr>`}</tbody>
     </table></div></div>
     <aside class="card detail">${panel}</aside>
   </section>`;
@@ -232,7 +272,7 @@ async function stockView(): Promise<Raw> {
       <button class="rollhead" data-pick-lot="${r.lot_id}" aria-expanded="${r.lot_id === S.lotId}">
         <span class="mono lab">${r.label}</span><span class="it">${r.item_code} · ${r.item_name}</span>
         ${rollBar(r)}
-        <span class="nums"><b>${qty(r.available)}</b> free · ${qty(r.reserved)} reserved · ${qty(r.held)} on hold · ${qty(r.rejected)} rejected</span>
+        <span class="nums"><b>${qty(r.available)}</b> ${String(r.unit).toLowerCase()} free · ${qty(r.reserved)} reserved · ${qty(r.held)} on hold · ${qty(r.rejected)} rejected${r.roll?.metres_per_kg && r.unit === 'KG' ? html` · <b>≈ ${qty(String(+(Number(r.available) * r.roll.metres_per_kg).toFixed(1)))} m</b> free <small>(width ${r.roll.width_cm} cm, ${r.roll.gsm} GSM)</small>` : r.unit === 'KG' ? html` · <small>metres after quality measures the roll</small>` : ''}</span>
       </button>
       ${r.lot_id === S.lotId ? lotPanel(r) : ''}
     </article>`) : html`<div class="card"><p class="empty">No rolls yet. Receive material, or run the worked example from the Overview.</p></div>`}</section>
@@ -264,7 +304,7 @@ const ICONS: Record<string, string> = {
   employees: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M20 21v-2a4 4 0 0 0-3-4 M17 3a4 4 0 0 1 0 8', attendance: 'M12 8v5l3 2 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
   leave: 'M3 5h18v16H3z M3 10h18 M8 3v4 M16 3v4', payroll: 'M3 5h17v15H3z M3 5V3h14 M15 10h7v6h-7z', users: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
   owner: 'M3 3h18v6H3z M3 13h8v8H3z M15 13h6v8h-6z', escalations: 'M12 2 2 20h20z M12 9v5 M12 17h.01', crm: 'M16 11a4 4 0 1 0-8 0 M4 21a8 8 0 0 1 16 0', quotes: 'M6 3h9l4 4v14H6z M9 12h7 M9 16h7', materials: 'M4 7l8-4 8 4-8 4z M4 12l8 4 8-4 M4 17l8 4 8-4', mtypes: 'M3 6h18 M3 12h12 M3 18h8', vendors: 'M3 21V8l9-5 9 5v13 M9 21v-6h6v6', clients: 'M17 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2 M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M21 21v-2a4 4 0 0 0-3-3.9', aimodels: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z',  sales: 'M3 17l5-5 4 4 8-9 M15 7h5v5', barcodes: 'M4 5v14 M7 5v14 M11 5v14 M14 5v14 M18 5v14 M21 5v14', reports: 'M4 20V10 M10 20V4 M16 20v-7 M22 20H2',
-  finished: 'M20 12 12 20 4 12V4h8z M8 8h.01', brands: 'M12 2l3 7h7l-5.5 4.5 2 7.5-6.5-4.5-6.5 4.5 2-7.5L2 9h7z', categories: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z', colours: 'M12 3a9 9 0 1 0 0 18c1 0 2-1 2-2s-1-2 0-3 3 0 4-1 3-3 3-5c0-4-4-7-9-7z M7.5 11h.01 M10.5 7.5h.01 M15 7.5h.01',
+  mslfg: 'M20 12 12 20 4 12V4h8z M8 8h.01', msltype: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z', costing: 'M12 2v20 M17 6H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6', bomapprovals: 'M9 12l2 2 4-4 M6 3h9l4 4v14H6z', skubarcodes: 'M4 5v14 M7 5v14 M11 5v14 M14 5v14 M18 5v14 M21 5v14', fabricsamples: 'M4 4h16v16H4z M4 9h16 M9 4v16', productsamples: 'M8 3l4 3 4-3 4 4-3 3v11H7V10L4 7z', msl: 'M4 20h16 M4 20V10 M10 20V4 M16 20v-7 M3 14h18', storage: 'M4 4h16v16H4z M4 10h16 M4 15h16 M12 4v16', warehouses: 'M3 21V9l9-6 9 6v12 M7 21v-8h10v8 M7 17h10', approvals: 'M9 12l2 2 4-4 M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z', fgapprovals: 'M20 12 12 20 4 12V4h8z M8 8h.01', vendorapprovals: 'M3 21h18 M5 21V8l7-5 7 5v13 M9 21v-6h6v6', fgrateapprovals: 'M12 2v20 M17 6H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6', purchaserateapprovals: 'M4 19V5 M4 19h16 M8 15l3-4 3 2 5-6', jobrateapprovals: 'M6 6l12 12 M6 18 18 6 M4 4h4v4H4z M16 16h4v4h-4z', jobrates: 'M6 6l12 12 M6 18 18 6 M4 4h4v4H4z M16 16h4v4h-4z', rates: 'M4 19V5 M4 19h16 M8 15l3-4 3 2 5-6', vorders: 'M6 3h9l4 4v14H6z M9 12h7 M9 16h7', vmaterials: 'M4 7l8-4 8 4-8 4z M4 12l8 4 8-4 M4 17l8 4 8-4', vcourier: 'M3 7h11v10H3z M14 10h4l3 3v4h-7 M7 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4 M17 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4', vchat: 'M4 5h16v11H8l-4 4z', vinbox: 'M3 12h5l2 3h4l2-3h5 M5 5h14l2 7v7H3v-7z', finished: 'M20 12 12 20 4 12V4h8z M8 8h.01', brands: 'M12 2l3 7h7l-5.5 4.5 2 7.5-6.5-4.5-6.5 4.5 2-7.5L2 9h7z', categories: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z', colours: 'M12 3a9 9 0 1 0 0 18c1 0 2-1 2-2s-1-2 0-3 3 0 4-1 3-3 3-5c0-4-4-7-9-7z M7.5 11h.01 M10.5 7.5h.01 M15 7.5h.01',
   roles: 'm12 2 9 4v6c0 5-9 10-9 10S3 17 3 12V6z', signins: 'M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2 M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2' };
 const icon = (id: string) => raw(`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[id] ?? ICONS.overview}"/></svg>`);
 const initials = (n: string) => n.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
@@ -276,14 +316,14 @@ const DEMO_NOTE = 'Demo data lives only in this browser. Every account uses the 
 
 function shell(content: Raw): string {
   const me = PEOPLE[S.user] ?? { name: S.user, role: '' };
-  const items = (g: (typeof GROUPS)[number]) => g.items.filter((n) => (g.key === 'control' ? (n.id === 'owner' ? vis.owner : vis.esc) : g.key === 'masters' ? (n.id === 'vendors' ? vis.ven : n.id === 'finished' ? vis.prod : vis.mat) : g.key === 'admin' ? (n.id === 'aimodels' ? vis.ai : n.id === 'roles' || (n.id === 'audit' ? vis.audit : vis.users)) : true));
+  const items = (g: (typeof GROUPS)[number]) => g.items.filter((n) => (g.key === 'control' ? (n.id === 'owner' ? vis.owner : vis.esc) : g.key === 'approve' ? (n.id === 'bomapprovals' ? vis.prod : n.id === 'purchaserateapprovals' || n.id === 'jobrateapprovals' || n.id === 'vendorapprovals' ? vis.ven : true) : g.key === 'masters' ? (n.id === 'vendors' || n.id === 'rates' || n.id === 'jobrates' ? vis.ven : n.id === 'finished' ? vis.prod : n.id === 'approvals' || n.id === 'warehouses' ? true : n.id === 'costing' ? vis.cost : vis.mat) : g.key === 'ops' ? (n.id === 'vinbox' ? vis.vinbox : true) : g.key === 'admin' ? (n.id === 'aimodels' ? vis.ai : n.id === 'roles' || (n.id === 'audit' ? vis.audit : vis.users)) : true));
   return html`
   <aside class="sidebar">
     <div class="brand"><img class="brand-logo" src="kalyani-logo.png" alt="Kalyani" /><span class="erp-label">Operations ERP · demo</span></div>
     <div class="workspace"><b>Kalyani Plant 1</b><small>Demo data, this browser only</small></div>
     <div class="nav-scroll"><nav class="side" aria-label="Sections">
-      <a href="#overview" class="${S.view === 'overview' ? 'on' : ''}" data-view="overview">${icon('overview')}Overview</a>
-      ${GROUPS.filter((g) => (g.key !== 'ops' || vis.ops) && (g.key !== 'control' || vis.owner || vis.esc) && (g.key !== 'reports' || vis.rep) && (g.key !== 'masters' || vis.masters) && (g.key !== 'products' || vis.prod) && (g.key !== 'planning' || vis.plan) && (g.key !== 'work' || vis.work)).map((g) => { const its = items(g); const has = its.some((n) => n.id === S.view); if (has) navOpen.add(g.key); const o = navOpen.has(g.key); return html`<button type="button" class="grp ${o ? 'open' : ''} ${has ? 'cur' : ''}" data-grp="${g.key}" aria-expanded="${o}">${g.title}<span class="grp-n">${its.length}</span>${raw('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>')}</button><div class="grp-items ${o ? '' : 'shut'}" data-items="${g.key}">${its.map((n) => html`<a href="#${n.id}" class="${n.id === S.view ? 'on' : ''}" data-view="${n.id}" title="${n.hint}">${icon(n.id)}${n.label}</a>`)}</div>`; })}
+      ${vis.vendor ? '' : html`<a href="#overview" class="${S.view === 'overview' ? 'on' : ''}" data-view="overview">${icon('overview')}Overview</a>`}
+      ${GROUPS.filter((g) => (vis.vendor ? g.key === 'vendor' : g.key !== 'vendor')) /* a vendor sees only the vendor app */.filter((g) => (g.key !== 'ops' || vis.ops) && (g.key !== 'control' || vis.owner || vis.esc) && (g.key !== 'reports' || vis.rep) && (g.key !== 'masters' || vis.masters) && (g.key !== 'approve' || vis.masters || vis.prod) && (g.key !== 'stock' || vis.mat) && (g.key !== 'sampling' || vis.sample) && (g.key !== 'products' || vis.prod) && (g.key !== 'planning' || vis.plan) && (g.key !== 'work' || vis.work)).map((g) => { const its = items(g); const has = its.some((n) => n.id === S.view); if (has) navOpen.add(g.key); const o = navOpen.has(g.key); return html`<button type="button" class="grp ${o ? 'open' : ''} ${has ? 'cur' : ''}" data-grp="${g.key}" aria-expanded="${o}">${g.title}<span class="grp-n">${its.length}</span>${raw('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>')}</button><div class="grp-items ${o ? '' : 'shut'}" data-items="${g.key}">${its.map((n) => html`<a href="#${n.id}" class="${n.id === S.view ? 'on' : ''}" data-view="${n.id}" title="${n.hint}">${icon(n.id)}${n.label}</a>`)}</div>`; })}
     </nav></div>
     <div class="side-bottom"><button class="ghost reset" data-act="reset">Reset demo data</button></div>
   </aside>
@@ -298,6 +338,25 @@ function shell(content: Raw): string {
   </header>
   <main id="main" class="content" aria-live="polite" aria-label="${me.role}">${S.mustChange ? html`<div class="pending"><b>Choose a new password to continue</b><span>You signed in with a temporary password.</span></div>` : ''}${content}</main>
   </div>`.s;
+}
+
+/** A vendor's people get the vendor app as a phone app: app bar, the screen, tabs along the bottom. */
+const APP_TABS: Record<string, string> = { vorders: 'Orders', vmaterials: 'Prices', vcourier: 'Courier', vchat: 'Messages' };
+let appBadges: Record<string, number> = {};
+function phoneShell(content: Raw): string {
+  const me = PEOPLE[S.user] ?? { name: S.user, role: '' };
+  const company = me.role.split(' · ')[1] ?? 'Vendor app';
+  const title = S.view === 'account' ? 'My account' : APP_TABS[S.view] ?? 'Vendor app';
+  return html`<div class="phone-stage">
+    <div class="phone-demo"><label class="actor"><span>Demo: switch person</span>
+      <select id="who" aria-label="Switch person (demo shortcut)">${ORDER.filter((k) => K.world.actors[k]).map((k) => html`<option value="${k}" ${k === S.user ? raw('selected') : ''}>${PEOPLE[k].role.split(' · ')[0]} — ${PEOPLE[k].name}</option>`)}</select></label></div>
+    <div class="phone" role="application" aria-label="Kalyani vendor app">
+      <header class="app-bar"><span class="app-mark">K</span><div class="app-title"><b>${title}</b><small>${company}</small></div>
+        <button class="app-me ${S.view === 'account' ? 'on' : ''}" data-view="account" title="My account">${initials(me.name)}</button>
+        <button class="app-out" data-act="signout" title="Sign out" aria-label="Sign out">${raw('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h4v16h-4 M10 8l-4 4 4 4 M6 12h10"/></svg>')}</button></header>
+      <main id="main" class="app-body" aria-live="polite">${S.mustChange ? html`<div class="pending"><b>Choose a new password to continue</b></div>` : ''}${content}</main>
+      <nav class="app-tabs" aria-label="Vendor app">${Object.entries(APP_TABS).map(([id, label]) => html`<a href="#${id}" data-view="${id}" class="${S.view === id ? 'on' : ''}" ${S.view === id ? raw('aria-current="page"') : ''}>${icon(id)}<span>${label}</span>${appBadges[id] ? html`<i class="app-dot">${appBadges[id]}</i>` : ''}</a>`)}</nav>
+    </div></div>`.s;
 }
 
 function loginScreen(error = ''): string {
@@ -325,6 +384,10 @@ async function computeVis() {
     audit: await can(db, uid(), 'audit.view', { anySite: true }),
     owner: await can(db, uid(), 'owner.view', { anySite: true }),
     ai: await can(db, uid(), 'ai.manage', { anySite: true }),
+    vendor: await can(db, uid(), 'vendor.portal', { anySite: true }),
+    vinbox: await can(db, uid(), 'vendor.inbox', { anySite: true }),
+    cost: await can(db, uid(), 'costing.view', { anySite: true }),
+    sample: (await can(db, uid(), 'sample.view', { anySite: true })) || (await can(db, uid(), 'vendor.inbox', { anySite: true })),
     mat: await can(db, uid(), 'item.view', { anySite: true }),
     ven: await can(db, uid(), 'partner.view', { anySite: true }),
     prod: await can(db, uid(), 'bom.view', { anySite: true }),
@@ -339,7 +402,7 @@ async function computeVis() {
 const VIEWS: Record<View, () => Promise<Raw>> = {
   overview, po: poView, receiving: receivingView, quality: qualityView, stock: stockView, audit: auditView,
   employees: H.employeesView, attendance: H.attendanceView, leave: H.leaveView, payroll: H.payrollView,
-  owner: O.ownerView, escalations: O.escalationsView, reports: P.reportsView, barcodes: B.barcodesView, materials: MX.materialsView, mtypes: MX.typesView, vendors: MX.vendorsView, finished: CT.finishedView, brands: CT.brandsView, categories: CT.categoriesView, colours: CT.coloursView, work: WK.workView, products: BM.productsView, planning: PN.planningView, aimodels: AI.aiView, users: A.usersView, roles: A.rolesView, signins: A.signinsView, account: A.accountView,
+  owner: O.ownerView, escalations: O.escalationsView, reports: P.reportsView, barcodes: B.barcodesView, materials: MX.materialsView, mtypes: MX.typesView, vendors: MX.vendorsView, rates: RT.ratesView, jobrates: JR.jobRatesView, fgrateapprovals: AP.fgRateApprovalsView, vendorapprovals: AP.vendorApprovalsView, purchaserateapprovals: AP.purchaseRateApprovalsView, jobrateapprovals: AP.jobRateApprovalsView, approvals: AP.approvalsView, fgapprovals: AP.fgApprovalsView, bomapprovals: AP.bomApprovalsView, warehouses: WH.warehousesView, msl: SM.mslView, fabricsamples: SP.fabricSamplesView, productsamples: SP.productSamplesView, msltype: SM.mslTypeView, mslfg: SM.mslFgView, storage: SM.storageView, vorders: VP.ordersView, vmaterials: VP.materialsView, vcourier: VP.courierView, vchat: VP.chatView, vinbox: VP.inboxView, finished: CT.finishedView, brands: CT.brandsView, categories: CT.categoriesView, colours: CT.coloursView, work: WK.workView, products: BM.productsView, skubarcodes: SB.skuBarcodesView, costing: CS.costingView, planning: PN.planningView, aimodels: AI.aiView, users: A.usersView, roles: A.rolesView, signins: A.signinsView, account: A.accountView,
 };
 
 let queued = false;
@@ -353,12 +416,23 @@ async function render() {
   const keep = { y: window.scrollY, f: document.activeElement?.id };
   await computeVis();
   if (S.mustChange) S.view = 'account';
+  if (S.view === 'mtypes') { MX.setMatTab('types'); S.view = 'materials'; } // material types now live on the Materials screen
   if (!ALL_VIEWS.includes(S.view)) S.view = 'overview';
+  // a vendor's people only ever see the vendor app (and their own account)
+  if (vis.vendor && !['vorders', 'vmaterials', 'vcourier', 'vchat', 'account'].includes(S.view)) S.view = 'vorders';
   const content = await VIEWS[S.view]().catch((e) => html`<div class="card"><h2>Something went wrong</h2><p class="note">${(e as Error).message}</p></div>`);
-  $('#app').innerHTML = shell(content);
+  document.body.classList.toggle('phone-mode', vis.vendor);
+  if (vis.vendor) appBadges = await read(async (db) => ({
+    vorders: (await VPD.vendorOrders(db, uid())).filter((o) => o.status === 'released').length,
+    vcourier: (await VPD.listParcels(db, uid())).filter((p) => p.status === 'resubmit').length,
+  })).catch(() => ({}));
+  $('#app').innerHTML = vis.vendor ? phoneShell(content) : shell(content);
+  if (vis.vendor) { const t = document.getElementById('vp-thread'); if (t) t.scrollTop = t.scrollHeight; }
   window.scrollTo(0, keep.y);
   if (keep.f && !keep.f.startsWith('ag-')) (document.getElementById(keep.f) as HTMLElement | null)?.focus();
   void AG.sync();
+  void MX.loadSampleImages();
+  void SP.loadImages();
 }
 R.render = render;
 
@@ -401,12 +475,21 @@ document.addEventListener('click', async (ev) => {
   if (await B.onClick(t)) return;
   if (await MX.onClick(t)) return;
   if (await CT.onClick(t)) return;
+  if (await AP.onClick(t)) return;
+  if (await SP.onClick(t)) return;
+  if (await SB.onClick(t)) return;
+  if (await CS.onClick(t)) return;
+  if (await SM.onClick(t)) return;
+  if (await WH.onClick(t)) return;
+  if (await RT.onClick(t)) return;
+  if (await JR.onClick(t)) return;
+  if (await VP.onClick(t)) return;
   if (await BM.onClick(t)) return;
   if (await BK.onClick(t)) return;
   if (await PN.onClick(t)) return;
   if (await WK.onClick(t)) return;
   if (await AI.onClick(t)) return;
-  if (await PF.onClick(t, async () => (await read((db) => db.query(`SELECT id, code, name, stock_unit FROM item WHERE status='active' ORDER BY code`))).rows as never)) return;
+  if (await PF.onClick(t, async () => (await read((db) => db.query(PF.ITEMS_SQL))).rows as never)) return;
   const pp = t.closest('[data-pick-po]') as HTMLElement | null; if (pp) { S.poId = pp.dataset.pickPo!; return render(); }
   const pq = t.closest('[data-pick-qc]') as HTMLElement | null; if (pq) { S.inspId = pq.dataset.pickQc!; return render(); }
   const pl = t.closest('[data-pick-lot]') as HTMLElement | null; if (pl) { S.lotId = S.lotId === pl.dataset.pickLot ? '' : pl.dataset.pickLot!; return render(); }
@@ -414,7 +497,7 @@ document.addEventListener('click', async (ev) => {
   const a = b.dataset.act!, id = b.dataset.id ?? '', v = Number(b.dataset.v ?? 0);
   switch (a) {
     case 'signout': return signOut();
-    case 'toggle-newpo': { const its = (await read((db) => db.query(`SELECT id, code, name, stock_unit FROM item WHERE status='active' ORDER BY code`))).rows; const vs = (await read((db) => db.query(`SELECT id, code, name FROM partner WHERE status='active' AND is_vendor ORDER BY code`))).rows; if (PF.F.open) PF.F.open = false; else await PF.openNew(its, vs); await render(); if (PF.F.open) PF.requoteNow(); return; }
+    case 'toggle-newpo': { const its = (await read((db) => db.query(PF.ITEMS_SQL))).rows; const vs = (await read((db) => db.query(`SELECT id, code, name FROM partner WHERE status='active' AND is_vendor ORDER BY code`))).rows; if (PF.F.open) PF.F.open = false; else await PF.openNew(its, vs); await render(); if (PF.F.open) PF.requoteNow(); return; }
     case 'po-submit': return void act('Submitted for approval', async (c) => po.submitPO(c, { poId: S.poId, expectedVersion: await poVer(c) }));
     case 'po-approve': return void act('Approved', async (c) => po.approvePO(c, { poId: S.poId, expectedVersion: await poVer(c) }));
     case 'po-release': return void act('Released to vendor', async (c) => po.releasePO(c, { poId: S.poId, expectedVersion: await poVer(c) }));
@@ -460,6 +543,12 @@ document.addEventListener('submit', async (ev) => {
   if (await WK.onSubmit(f.dataset.form!)) return;
   if (await MX.onSubmit(f.dataset.form!, f, ev as SubmitEvent)) return;
   if (await CT.onSubmit(f.dataset.form!, f)) return;
+  if (await WH.onSubmit(f.dataset.form!, f as HTMLFormElement)) return;
+  if (await SM.onSubmit(f.dataset.form!)) return;
+  if (await SP.onSubmit(f.dataset.form!, f)) return;
+  if (await RT.onSubmit(f.dataset.form!)) return;
+  if (await JR.onSubmit(f.dataset.form!)) return;
+  if (await VP.onSubmit(f.dataset.form!, f)) return;
   if (await AI.onSubmit(f.dataset.form!, f)) return;
   switch (f.dataset.form) {
     case 'newpo': return void (await PF.onSubmit());
@@ -467,7 +556,7 @@ document.addEventListener('submit', async (ev) => {
       const [poLineId, itemId] = val('r-line').split('|'); const poId = val('r-po');
       return void act('Receipt posted. The roll is on QC hold', (c) => rcv.postReceipt(c, { siteId: K.world.siteId, partnerId: K.world.vendorId, poId, challanNo: val('r-challan'), lines: [{ poLineId, itemId, qty: val('r-qty') }] }));
     }
-    case 'qc-submit': return void act('Recommendation recorded', async (c) => qc.submitInspection(c, { inspectionId: S.inspId, expectedVersion: await insVer(c), inspectedQty: val('q-sample'), recommendAccept: val('q-ra'), recommendReject: val('q-rr') }));
+    case 'qc-submit': return void act('Recommendation recorded', async (c) => qc.submitInspection(c, { inspectionId: S.inspId, expectedVersion: await insVer(c), inspectedQty: val('q-sample'), recommendAccept: val('q-ra'), recommendReject: val('q-rr'), rollWidth: (document.getElementById('q-width') as HTMLInputElement | null)?.value, rollGsm: (document.getElementById('q-gsm') as HTMLInputElement | null)?.value }));
     case 'qc-disp': return void act('Disposition recorded', async (c) => qc.dispositionInspection(c, { inspectionId: S.inspId, expectedVersion: await insVer(c), acceptQty: val('d-acc'), rejectQty: val('d-rej') }));
     case 'reserve': return void act('Stock reserved', (c) => inv.reserveStock(c, { lotId: S.lotId, qty: val('s-qty'), demandType: 'cut_order', demandRef: val('s-ref') }));
     case 'putaway': return void act('Stock moved', async (c) => {
@@ -491,6 +580,13 @@ document.addEventListener('change', async (ev) => {
   }
   if (await MX.onChange(t)) return;
   if (await CT.onChange(t)) return;
+  if (await SM.onChange(t)) return;
+  if (await SP.onChange(t)) return;
+  if (await SB.onChange(t as HTMLInputElement)) return;
+  if (await CS.onChange(t as HTMLInputElement)) return;
+  if (await VP.onChange(t)) return;
+  if (await RT.onChange(t)) return;
+  if (await JR.onChange(t)) return;
   if (await BM.onChange(t)) return;
   if (await BK.onChange(t)) return;
   if (await PN.onChange(t)) return;
@@ -504,6 +600,17 @@ document.addEventListener('input', async (ev) => {
   const t = ev.target as HTMLInputElement;
   if (await MX.onInput(t)) return;
   if (await CT.onInput(t)) return;
+  if (await RT.onInput(t)) return;
+  if (await JR.onInput(t)) return;
+  if (await SM.onInput(t)) return;
+  if (await SP.onInput(t)) return;
+  if (await SB.onInput(t as HTMLInputElement)) return;
+  if (t.id === 'q-width' || t.id === 'q-gsm') { // live: metres (or kg) of this roll from its width and GSM
+    const o = document.getElementById('q-metres'); const w = Number(val('q-width')), g = Number(val('q-gsm')); if (!o) return;
+    const n = Number(o.dataset.qty), perKg = w > 0 && g > 0 ? 1000 / (g * (w / 100)) : 0;
+    o.textContent = perKg ? (o.dataset.unit === 'KG' ? `${n} kg × 1000 ÷ (${g} × ${(w / 100).toFixed(2)} m) = ${(n * perKg).toFixed(2)} m  (${perKg.toFixed(2)} m per kg)` : `${n} m ÷ ${perKg.toFixed(2)} m per kg = ${(n / perKg).toFixed(2)} kg`) : 'Metres = weight in kg × 1000 ÷ (GSM × width in metres)';
+    return;
+  }
   if (await BK.onInput(t)) return;
   if (t.id === 'filter') { S.filter = t.value; render(); }
 });

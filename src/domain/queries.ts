@@ -8,7 +8,7 @@ export async function stockSummary(db: Db, userId: string, f: { siteId?: string;
   const sites = await visibleSites(db, userId, 'inventory.view');
   if (sites && !sites.length) return [];
   const r = await db.query(
-    `SELECT l.id AS lot_id, l.label, i.code AS item_code, i.name AS item_name, l.site_id, i.stock_unit AS unit,
+    `SELECT l.id AS lot_id, l.label, l.attributes->'qc' AS roll, i.code AS item_code, i.name AS item_name, l.site_id, i.stock_unit AS unit,
             COALESCE(SUM(sl.qty) FILTER (WHERE sl.status='HOLD'),0)                                  AS held,
             COALESCE(SUM(sl.qty) FILTER (WHERE sl.status='REJECTED'),0)                              AS rejected,
             COALESCE(SUM(sl.qty) FILTER (WHERE sl.status='ACCEPTED'),0)                              AS accepted,
@@ -20,7 +20,7 @@ export async function stockSummary(db: Db, userId: string, f: { siteId?: string;
        LEFT JOIN location loc ON loc.id = sl.location_id
       WHERE ($1::uuid[] IS NULL OR l.site_id = ANY($1::uuid[]))
         AND ($2::uuid IS NULL OR l.site_id = $2) AND ($3::text IS NULL OR i.code = $3)
-      GROUP BY l.id, i.code, i.name, i.stock_unit
+      GROUP BY l.id, l.attributes, i.code, i.name, i.stock_unit
       ORDER BY l.created_at DESC LIMIT 500`,
     [sites, f.siteId ?? null, f.itemCode ?? null]);
   return r.rows.map((x) => ({

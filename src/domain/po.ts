@@ -6,6 +6,8 @@ import { badRequest, conflict, forbidden, invalidState, notFound, staleVersion }
 import { nextNumber } from '../core/numbering.js';
 import { lineAmount, qAdd, qGt, qLt, qSub } from '../core/qty.js';
 import { currentRate } from './masters.js';
+import { itemUnits } from './master-data.js';
+import { isBase } from './stock-levels.js';
 
 const RECEIVABLE = ['released', 'acknowledged', 'partial_receipt'];
 const AMENDABLE = ['released', 'acknowledged', 'partial_receipt'];
@@ -37,12 +39,23 @@ async function buildLines(ctx: Ctx, partnerId: string, lines: PoLineInput[]) {
   if (!lines.length) throw badRequest('A purchase order needs at least one item');
   if (lines.length > 50) throw badRequest('A purchase order can hold up to 50 items; split it into two orders');
   const out: { itemId: string; qty: string; unit: string; rate: string; dueDate: string | null; amount: string }[] = [];
+  const units = await itemUnits(ctx.db, lines.map((l) => l.itemId));
   for (const [n, l] of lines.entries()) {
     if (!/^\d+(\.\d{1,4})?$/.test(String(l.qty ?? '').trim()) || !qGt(String(l.qty).trim(), '0')) throw badRequest(`Item ${n + 1}: quantity must be a positive number`);
     if (l.dueDate && !(/^\d{4}-\d{2}-\d{2}$/.test(l.dueDate) && !Number.isNaN(Date.parse(l.dueDate)))) throw badRequest(`Item ${n + 1}: due date is not a valid date`);
     const it = (await ctx.db.query('SELECT id, code, status, stock_unit FROM item WHERE id=$1', [l.itemId])).rows[0];
     if (!it) throw notFound('Item');
     if (it.status !== 'active') throw invalidState(`Item ${it.code} is ${it.status}; only released items can be purchased`);
+    if (await isBase(ctx.db, it.id)) throw badRequest(`Item ${n + 1}: ${it.code} comes in colours. Order the colour you need`);
+    // bought in whole packs: the quantity (in the stock unit) must fill whole packs of the purchase unit
+    const u = units.get(l.itemId);
+    if (u?.step) {
+      const packs = Number(l.qty) / u.step;
+      if (Math.abs(packs - Math.round(packs)) > 1e-6) {
+        const up = Math.ceil(packs - 1e-9);
+        throw badRequest(`Item ${n + 1}: ${it.code} is bought in packs of ${u.pack} ${u.purchaseUnit}${u.purchaseUnit !== it.stock_unit ? ` (${u.step} ${it.stock_unit})` : ''}. ${l.qty} ${it.stock_unit} is not whole packs; ${up} pack${up === 1 ? '' : 's'} is ${+(up * u.step).toFixed(4)} ${it.stock_unit}`);
+      }
+    }
     let rate: string | undefined = l.rate;
     if (rate === undefined) {
       const r = await currentRate(ctx.db, partnerId, l.itemId, l.qty);
@@ -61,7 +74,7 @@ export async function createPO(ctx: Ctx, i: { siteId: string; partnerId: string;
   await assertCan(ctx.db, ctx.actor.id, 'po.create', { siteId: i.siteId });
   const partner = (await ctx.db.query('SELECT * FROM partner WHERE id=$1', [i.partnerId])).rows[0];
   if (!partner) throw notFound('Vendor');
-  if (partner.status !== 'active' || !partner.is_vendor) throw invalidState(`Partner ${partner.code} is not an active vendor`);
+  if (partner.status !== 'active' || !partner.is_vendor) throw invalidState(`Partner ${partner.code} is not an active purchase vendor`);
   const lines = await buildLines(ctx, i.partnerId, i.lines);
   const number = await nextNumber(ctx, i.siteId, 'PO');
   const po = (await ctx.db.query(
@@ -78,7 +91,9 @@ export async function createPO(ctx: Ctx, i: { siteId: string; partnerId: string;
 /** Items this vendor has an approved price for today (the only ones that can be ordered without typing a rate). */
 export async function pricedItems(db: Db, userId: string, partnerId: string): Promise<string[]> {
   await assertCan(db, userId, 'po.create', { anySite: true });
-  return (await db.query(`SELECT DISTINCT item_id FROM rate WHERE partner_id=$1 AND status IN ('approved','superseded') AND effective_from <= CURRENT_DATE AND (effective_to IS NULL OR effective_to >= CURRENT_DATE)`, [partnerId])).rows.map((r) => r.item_id as string);
+  // items with a purchase rate in force, and the colours of a base material that has one
+  return (await db.query(`SELECT DISTINCT i.id AS item_id FROM rate r JOIN item i ON i.id = r.item_id OR i.parent_id = r.item_id
+      WHERE r.partner_id=$1 AND r.kind='purchase' AND r.status IN ('approved','superseded') AND r.effective_from <= CURRENT_DATE AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE)`, [partnerId])).rows.map((r) => r.item_id as string);
 }
 
 /** What each line would cost at today's approved rates, so the form can show prices before the order is saved. */
